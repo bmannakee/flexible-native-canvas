@@ -66,15 +66,19 @@ With `Blueprint.app` open, changes appear instantaneously:
 # Check live connection
 ./dist/blueprint status
 
-# Scan any codebase straight onto the live canvas
+# Scan any codebase straight onto the live canvas (files + AST outline, or deep symbol graph)
 ./dist/blueprint scan-repo /path/to/your/repo
+./dist/blueprint scan-repo /path/to/your/repo --detail symbols
+
+# Inspect AST symbols, methods, conformances & type references for any source file
+./dist/blueprint inspect-ast Sources/BlueprintCore/Engine/GraphEngine.swift
 
 # Add nodes & animated edges live
 ./dist/blueprint add-node --id cache --kind database --title "Redis Cache" --color rose
 ./dist/blueprint add-edge --from graph-engine --to cache --label "read-through" --animated
 
-# Re-run compound auto-layout smoothly on screen
-./dist/blueprint layout --algorithm hierarchical --direction lr
+# Re-run compound auto-layout smoothly on screen (defaults to hierarchical top-to-bottom)
+./dist/blueprint layout --algorithm hierarchical --direction tb
 
 # Spotlight specific nodes while explaining architecture
 ./dist/blueprint focus cache graph-engine

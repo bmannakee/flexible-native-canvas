@@ -38,7 +38,7 @@ public enum MermaidExporter {
     }
 
     private static func exportFlowchart(_ document: CanvasDocument) -> String {
-        var lines: [String] = ["flowchart LR"]
+        var lines: [String] = ["flowchart TD"]
         let containers = document.nodes.filter { $0.kind.isContainer }
         let childrenByParent = Dictionary(grouping: document.nodes.filter { $0.parentId != nil }, by: { $0.parentId! })
         let containerIds = Set(containers.map(\.id))

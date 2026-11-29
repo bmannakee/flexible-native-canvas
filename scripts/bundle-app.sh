@@ -21,6 +21,10 @@ cp "$BIN_DIR/BlueprintApp" "$MACOS_DIR/BlueprintApp"
 cp "$BIN_DIR/blueprint" "$MACOS_DIR/blueprint"
 cp "$BIN_DIR/blueprint" "$DIST_DIR/blueprint"
 
+if [ -f "$ROOT_DIR/Assets/AppIcon.icns" ]; then
+    cp "$ROOT_DIR/Assets/AppIcon.icns" "$RESOURCES_DIR/AppIcon.icns"
+fi
+
 cat > "$CONTENTS/Info.plist" << 'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -32,6 +36,8 @@ cat > "$CONTENTS/Info.plist" << 'EOF'
     <string>Blueprint</string>
     <key>CFBundleExecutable</key>
     <string>BlueprintApp</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>com.blueprint.native-canvas</string>
     <key>CFBundleInfoDictionaryVersion</key>
@@ -70,6 +76,7 @@ EOF
 
 echo "==> Ad-hoc code signing Blueprint.app..."
 codesign --force --deep --sign - "$APP_BUNDLE" 2>/dev/null || true
+touch "$APP_BUNDLE"
 
 echo ""
 echo "✅ Built successfully!"

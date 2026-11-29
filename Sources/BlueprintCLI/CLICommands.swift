@@ -118,7 +118,7 @@ enum CLICommands {
 
             case "layout":
                 let algo = flagValue("--algorithm", in: rest).flatMap(LayoutAlgorithm.init(rawValue:)) ?? .hierarchical
-                let dir = flagValue("--direction", in: rest).flatMap(LayoutDirection.init(rawValue:)) ?? .leftToRight
+                let dir = flagValue("--direction", in: rest).flatMap(LayoutDirection.init(rawValue:)) ?? .topToBottom
                 let opts = LayoutOptions(algorithm: algo, direction: dir)
                 if let file = flagValue("--file", in: rest) {
                     let url = URL(fileURLWithPath: file)
@@ -156,12 +156,14 @@ enum CLICommands {
                 let repoPath = rest.first(where: { !$0.hasPrefix("-") }) ?? FileManager.default.currentDirectoryPath
                 let absRepo = URL(fileURLWithPath: repoPath).standardizedFileURL
                 let outFile = flagValue("--out", in: rest)
+                let detail = flagValue("--detail", in: rest).flatMap(RepoDetailLevel.init(rawValue:)) ?? .files
+                let scanOpts = RepoScanOptions(detailLevel: detail, direction: .topToBottom)
 
-                let doc = try RepoAnalyzer.scan(directory: absRepo)
+                let doc = try RepoAnalyzer.scan(directory: absRepo, options: scanOpts)
                 if let outFile {
                     let outURL = URL(fileURLWithPath: outFile).standardizedFileURL
                     try doc.save(to: outURL)
-                    print("Scanned \(absRepo.lastPathComponent): \(doc.nodes.count) nodes, \(doc.edges.count) edges -> \(outURL.path)")
+                    print("Scanned \(absRepo.lastPathComponent) (\(detail.rawValue)): \(doc.nodes.count) nodes, \(doc.edges.count) edges -> \(outURL.path)")
                     if client.isServerReachable() {
                         _ = try? client.send(IPCRequest(command: .openFile, filePath: outURL.path, sourceAgent: "CLI"))
                     }
@@ -169,14 +171,29 @@ enum CLICommands {
                 }
 
                 if client.isServerReachable() {
-                    let resp = try client.send(IPCRequest(command: .scanRepo, filePath: absRepo.path, sourceAgent: "CLI"))
+                    let resp = try client.send(IPCRequest(command: .scanRepo, filePath: absRepo.path, detailLevel: detail, sourceAgent: "CLI"))
                     if resp.ok, let st = resp.status {
-                        print("Streamed \(absRepo.lastPathComponent) live into Blueprint: \(st.nodeCount) nodes, \(st.edgeCount) edges.")
+                        print("Streamed \(absRepo.lastPathComponent) (\(detail.rawValue)) live into Blueprint: \(st.nodeCount) nodes, \(st.edgeCount) edges.")
                         return 0
                     }
                 }
                 let data = try doc.encodePretty()
                 print(String(data: data, encoding: .utf8) ?? "{}")
+                return 0
+
+            case "inspect-ast":
+                guard let filePath = rest.first(where: { !$0.hasPrefix("-") }) else {
+                    fputs("Usage: blueprint inspect-ast <source-file>\n", stderr)
+                    return 1
+                }
+                let url = URL(fileURLWithPath: filePath).standardizedFileURL
+                let source = try String(contentsOf: url, encoding: .utf8)
+                let ext = url.pathExtension.lowercased()
+                let langMap = ["swift": "swift", "ts": "typescript", "tsx": "typescript", "js": "javascript", "jsx": "javascript", "py": "python", "rs": "rust", "go": "go"]
+                let lang = flagValue("--lang", in: rest) ?? langMap[ext] ?? ext
+                let ast = CodeASTExtractor.extract(source: source, language: lang)
+                let out = try JSONEncoder.pretty.encode(ast)
+                print(String(data: out, encoding: .utf8) ?? "{}")
                 return 0
 
             case "export":
@@ -278,10 +295,11 @@ enum CLICommands {
           blueprint add-node --title <t> [--id <id>] [--kind service|module|file|symbol|codeSnippet|database|api|state|decision|note] [--color cyan|emerald|amber|violet|rose|blue] [--parent <modId>] [--code-ref <path>] [--line <n>]
           blueprint add-edge --from <id> --to <id> [--label <text>] [--routing orthogonal|bezier|straight] [--animated]
           blueprint batch [--patch <file.json>]  Apply atomic BatchMutation JSON (from file or stdin)
-          blueprint layout [--algorithm hierarchical|stateMachine|grid|force] [--direction lr|tb]
+          blueprint layout [--algorithm hierarchical|stateMachine|grid|force] [--direction tb|lr]
           blueprint focus [nodeId ...]           Smoothly pan/zoom live canvas to nodes (or fit all)
           blueprint highlight [nodeId ...]       Spotlight nodes with cyan pulse (empty clears)
-          blueprint scan-repo [dir] [--out f]    Scan code repo into an auto-laid-out architecture blueprint
+          blueprint scan-repo [dir] [--detail files|symbols] [--out f]  Scan repo with deep AST extraction
+          blueprint inspect-ast <file>           Extract AST symbols, methods, conformances & refs as JSON
           blueprint export <svg|png|mermaid|jsoncanvas> [--out <path>] [--file <in.canvas>]
         """)
     }

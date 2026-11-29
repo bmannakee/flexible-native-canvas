@@ -72,7 +72,14 @@ final class BlueprintTests: XCTestCase {
         XCTAssertEqual(engine.node(id: "b")?.parentId, mod?.id)
     }
 
-    func testCompoundHierarchicalAndStateLayouts() {
+    func testCompoundHierarchicalDefaultTopToBottomAndStateLayouts() throws {
+        // Verify default LayoutOptions is hierarchical top-to-bottom (including partial JSON decode)
+        let defaultOpts = LayoutOptions()
+        XCTAssertEqual(defaultOpts.algorithm, .hierarchical)
+        XCTAssertEqual(defaultOpts.direction, .topToBottom)
+        let partialOpts = try JSONDecoder().decode(LayoutOptions.self, from: Data(#"{"algorithm":"hierarchical"}"#.utf8))
+        XCTAssertEqual(partialOpts.direction, .topToBottom)
+
         var doc = CanvasDocument(
             nodes: [
                 CanvasNode(id: "modA", kind: .module, title: "Module A"),
@@ -89,17 +96,17 @@ final class BlueprintTests: XCTestCase {
             ]
         )
 
-        LayoutEngine.apply(to: &doc, options: LayoutOptions(algorithm: .hierarchical, direction: .leftToRight))
+        LayoutEngine.apply(to: &doc)
         let modA = doc.nodes.first { $0.id == "modA" }!
         let modB = doc.nodes.first { $0.id == "modB" }!
         let n1 = doc.nodes.first { $0.id == "n1" }!
         let n2 = doc.nodes.first { $0.id == "n2" }!
 
-        // Module A should sit to the left of Module B, and children must lie inside their container
-        XCTAssertLessThan(modA.x, modB.x)
+        // Default top-to-bottom: Module A sits ABOVE Module B, n1 sits ABOVE n2 inside Module A
+        XCTAssertLessThan(modA.y, modB.y)
         XCTAssertTrue(modA.frame.contains(n1.center))
         XCTAssertTrue(modA.frame.contains(n2.center))
-        XCTAssertLessThan(n1.x, n2.x)
+        XCTAssertLessThan(n1.y, n2.y)
 
         // State machine layout puts initialState first and finalState last
         var sm = CanvasDocument(
@@ -145,7 +152,7 @@ final class BlueprintTests: XCTestCase {
         XCTAssertTrue(svg.contains("LedgerDB"))
 
         let mmd = MermaidExporter.export(doc)
-        XCTAssertTrue(mmd.contains("flowchart LR"))
+        XCTAssertTrue(mmd.contains("flowchart TD"))
         XCTAssertTrue(mmd.contains("Gateway"))
 
         let jcData = try JSONCanvasExporter.export(doc)
@@ -219,11 +226,126 @@ final class BlueprintTests: XCTestCase {
         XCTAssertNotNil(library.makeFunction(name: "textQuadFragment"))
     }
 
-    func testRepoAnalyzerScansSelf() throws {
+    func testDeepMultiLanguageASTExtraction() {
+        // 1. Swift: nested block comments, strings, @MainActor, conformances, extension merging, async methods
+        let swiftSrc = """
+        import Foundation
+        /* outer /* nested class FakeClass {} */ comment */
+        let fake = "struct NotAStruct {}"
+
+        @MainActor
+        public final class SyncEngine: BaseEngine, TransportDelegate {
+            private let store: GraphStore
+            public func syncNow() async {
+                let patch = PatchBuilder.build()
+                store.apply(patch)
+            }
+        }
+
+        extension SyncEngine: CustomRenderable {
+            func renderHUD() {}
+        }
+        """
+        let swiftAST = CodeASTExtractor.extract(source: swiftSrc, language: "swift")
+        XCTAssertEqual(swiftAST.symbols.count, 1)
+        let syncSym = swiftAST.symbols[0]
+        XCTAssertEqual(syncSym.name, "SyncEngine")
+        XCTAssertEqual(syncSym.kind, .class)
+        XCTAssertEqual(syncSym.visibility, .public)
+        XCTAssertTrue(syncSym.attributes.contains("@MainActor"))
+        XCTAssertTrue(syncSym.supertypes.contains("BaseEngine"))
+        XCTAssertTrue(syncSym.supertypes.contains("TransportDelegate"))
+        XCTAssertTrue(syncSym.supertypes.contains("CustomRenderable"))
+        XCTAssertEqual(syncSym.members.map(\.name), ["syncNow", "renderHUD"])
+        XCTAssertTrue(syncSym.members[0].isAsync)
+        XCTAssertTrue(syncSym.referencedTypes.contains("GraphStore"))
+        XCTAssertTrue(syncSym.referencedTypes.contains("PatchBuilder"))
+
+        // 2. TypeScript: class extends/implements, named imports, React component arrow fn
+        let tsSrc = """
+        import { ApiClient, SessionToken } from "./api/client";
+        export class AuthController extends BaseController implements AuthProvider {
+            async login(token: SessionToken) {
+                return new ApiClient().verify(token);
+            }
+        }
+        export const LoginPanel = () => {
+            return null;
+        };
+        """
+        let tsAST = CodeASTExtractor.extract(source: tsSrc, language: "typescript")
+        XCTAssertEqual(tsAST.imports.first?.module, "./api/client")
+        XCTAssertEqual(tsAST.imports.first?.symbols, ["ApiClient", "SessionToken"])
+        let authCls = tsAST.symbols.first { $0.name == "AuthController" }
+        XCTAssertEqual(authCls?.supertypes, ["BaseController", "AuthProvider"])
+        XCTAssertEqual(authCls?.members.map(\.name), ["login"])
+        XCTAssertTrue(tsAST.symbols.contains { $0.name == "LoginPanel" && $0.kind == .component })
+
+        // 3. Python: indentation-aware class methods vs top-level def, docstrings ignored
+        let pySrc = """
+        from core.engine import Pipeline
+
+        @dataclass
+        class Worker(BaseWorker):
+            \"\"\"class FakeDocstringClass: pass\"\"\"
+            async def run(self, p: Pipeline):
+                return p.execute()
+
+        def bootstrap():
+            return Worker()
+        """
+        let pyAST = CodeASTExtractor.extract(source: pySrc, language: "python")
+        XCTAssertEqual(pyAST.imports.first?.symbols, ["Pipeline"])
+        let worker = pyAST.symbols.first { $0.name == "Worker" }
+        XCTAssertEqual(worker?.supertypes, ["BaseWorker"])
+        XCTAssertEqual(worker?.members.map(\.name), ["run"])
+        XCTAssertTrue(worker?.members.first?.isAsync == true)
+        XCTAssertTrue(pyAST.symbols.contains { $0.name == "bootstrap" && $0.kind == .function })
+
+        // 4. Rust: nested use tree + impl Trait for Struct
+        let rsSrc = """
+        use crate::graph::{GraphEngine, Node};
+        pub struct Router { engine: GraphEngine }
+        impl EdgeRouting for Router {
+            pub fn route(&self, n: &Node) {}
+        }
+        """
+        let rsAST = CodeASTExtractor.extract(source: rsSrc, language: "rust")
+        XCTAssertEqual(rsAST.imports.first?.symbols, ["GraphEngine", "Node"])
+        let router = rsAST.symbols.first { $0.name == "Router" }
+        XCTAssertEqual(router?.supertypes, ["EdgeRouting"])
+        XCTAssertEqual(router?.members.map(\.name), ["route"])
+
+        // 5. Go: grouped imports + receiver methods attached to struct
+        let goSrc = """
+        package server
+        import (
+            "net/http"
+            "acme/store"
+        )
+        type Server struct { db *Database }
+        func (s *Server) ServeHTTP(w http.ResponseWriter) {}
+        """
+        let goAST = CodeASTExtractor.extract(source: goSrc, language: "go")
+        XCTAssertEqual(goAST.imports.count, 2)
+        let srv = goAST.symbols.first { $0.name == "Server" }
+        XCTAssertEqual(srv?.members.map(\.name), ["ServeHTTP"])
+        XCTAssertTrue(srv?.referencedTypes.contains("Database") == true)
+    }
+
+    func testRepoAnalyzerScansSelfInFilesAndSymbolsModes() throws {
         let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-        let doc = try RepoAnalyzer.scan(directory: cwd)
-        XCTAssertGreaterThan(doc.nodes.count, 5)
-        XCTAssertTrue(doc.nodes.contains(where: { $0.kind == .module }))
-        XCTAssertTrue(doc.nodes.contains(where: { $0.codeRef != nil }))
+
+        let filesDoc = try RepoAnalyzer.scan(directory: cwd, options: RepoScanOptions(detailLevel: .files))
+        XCTAssertGreaterThan(filesDoc.nodes.count, 10)
+        // With deep AST extraction, Swift files inside BlueprintCore now produce real cross-file edges!
+        XCTAssertGreaterThan(filesDoc.edges.count, 5)
+        XCTAssertTrue(filesDoc.nodes.contains(where: { $0.kind == .module }))
+        XCTAssertTrue(filesDoc.nodes.contains(where: { $0.codeRef != nil }))
+
+        let symbolsDoc = try RepoAnalyzer.scan(directory: cwd, options: RepoScanOptions(detailLevel: .symbols))
+        XCTAssertTrue(symbolsDoc.nodes.contains(where: { $0.title == "GraphEngine" && $0.kind == .symbol }))
+        XCTAssertTrue(symbolsDoc.nodes.contains(where: { $0.title == "CodeASTExtractor" && $0.kind == .symbol }))
+        XCTAssertGreaterThan(symbolsDoc.edges.count, 5)
     }
 }

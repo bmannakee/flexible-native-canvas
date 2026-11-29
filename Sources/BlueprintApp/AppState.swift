@@ -204,7 +204,8 @@ public final class AppState: BlueprintMetalViewDelegate {
                 return IPCResponse(id: req.id, ok: false, error: "Missing repo directory path")
             }
             do {
-                let doc = try RepoAnalyzer.scan(directory: URL(fileURLWithPath: path))
+                let opts = RepoScanOptions(detailLevel: req.detailLevel ?? .files, direction: .topToBottom)
+                let doc = try RepoAnalyzer.scan(directory: URL(fileURLWithPath: path), options: opts)
                 metalView?.renderer.captureCurrentRectsForTransition()
                 engine.replaceDocument(doc)
                 syncUIFromEngine(markDirty: true)
@@ -485,16 +486,19 @@ public final class AppState: BlueprintMetalViewDelegate {
         isDirty = false
     }
 
-    public func scanRepoPanel() {
+    public func scanRepoPanel(detailLevel: RepoDetailLevel = .files) {
         let panel = NSOpenPanel()
-        panel.title = "Scan Code Repository into Blueprint"
+        panel.title = detailLevel == .symbols
+            ? "Scan Code Repository into AST Symbol Map"
+            : "Scan Code Repository into Blueprint"
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
         if panel.runModal() == .OK, let url = panel.url {
-            if let doc = try? RepoAnalyzer.scan(directory: url) {
+            let opts = RepoScanOptions(detailLevel: detailLevel, direction: .topToBottom)
+            if let doc = try? RepoAnalyzer.scan(directory: url, options: opts) {
                 loadTemplate(doc)
-                flashAgentActivity("Repo Scan", detail: "\(doc.nodes.count) nodes")
+                flashAgentActivity("Repo AST", detail: "\(doc.nodes.count)n · \(doc.edges.count)e")
             }
         }
     }

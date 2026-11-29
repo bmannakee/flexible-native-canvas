@@ -103,11 +103,11 @@ struct CommandPaletteView: View {
 
     private func allItems() -> [CommandPaletteItem] {
         var list: [CommandPaletteItem] = [
-            CommandPaletteItem(title: "Auto-Layout: Hierarchical (Left → Right)", subtitle: "Sugiyama compound layout", icon: "wand.and.stars", shortcut: "⌘L") {
-                appState.runAutoLayout(options: LayoutOptions(algorithm: .hierarchical, direction: .leftToRight))
-            },
-            CommandPaletteItem(title: "Auto-Layout: Hierarchical (Top → Bottom)", subtitle: "Top-down layered DAG", icon: "arrow.down.to.line", shortcut: nil) {
+            CommandPaletteItem(title: "Auto-Layout: Hierarchical (Top → Bottom)", subtitle: "Default Sugiyama compound layout", icon: "wand.and.stars", shortcut: "⌘L") {
                 appState.runAutoLayout(options: LayoutOptions(algorithm: .hierarchical, direction: .topToBottom))
+            },
+            CommandPaletteItem(title: "Auto-Layout: Hierarchical (Left → Right)", subtitle: "Horizontal layered DAG", icon: "arrow.right.to.line", shortcut: nil) {
+                appState.runAutoLayout(options: LayoutOptions(algorithm: .hierarchical, direction: .leftToRight))
             },
             CommandPaletteItem(title: "Auto-Layout: State Machine Flow", subtitle: "Init → States → Final", icon: "arrow.triangle.branch", shortcut: nil) {
                 appState.runAutoLayout(options: LayoutOptions(algorithm: .stateMachine, direction: .leftToRight))
@@ -115,8 +115,11 @@ struct CommandPaletteView: View {
             CommandPaletteItem(title: "Auto-Layout: Force Directed", subtitle: "Organic spring layout", icon: "circle.hexagongrid", shortcut: nil) {
                 appState.runAutoLayout(options: LayoutOptions(algorithm: .force))
             },
-            CommandPaletteItem(title: "Scan Local Code Repository…", subtitle: "Generate architecture diagram from source", icon: "folder.badge.gearshape", shortcut: nil) {
-                appState.scanRepoPanel()
+            CommandPaletteItem(title: "Scan Local Repo (Files + AST Outline)…", subtitle: "Modules, files with AST symbols & dependencies", icon: "folder.badge.gearshape", shortcut: nil) {
+                appState.scanRepoPanel(detailLevel: .files)
+            },
+            CommandPaletteItem(title: "Scan Local Repo (Deep AST Symbol Graph)…", subtitle: "First-class struct/class/protocol/method cards", icon: "cpu", shortcut: nil) {
+                appState.scanRepoPanel(detailLevel: .symbols)
             },
             CommandPaletteItem(title: "Fit Canvas to View", subtitle: "Center and zoom to fit all nodes", icon: "arrow.up.left.and.arrow.down.right", shortcut: "⌘0") {
                 appState.fitView(animated: true)

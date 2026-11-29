@@ -89,11 +89,11 @@ struct TopBarHUD: View {
                 .help("Command Palette (⌘K)")
 
                 Menu {
+                    Button("Hierarchical (Top → Bottom) ⌘L") {
+                        appState.runAutoLayout(options: LayoutOptions(algorithm: .hierarchical, direction: .topToBottom))
+                    }
                     Button("Hierarchical (Left → Right)") {
                         appState.runAutoLayout(options: LayoutOptions(algorithm: .hierarchical, direction: .leftToRight))
-                    }
-                    Button("Hierarchical (Top → Bottom)") {
-                        appState.runAutoLayout(options: LayoutOptions(algorithm: .hierarchical, direction: .topToBottom))
                     }
                     Button("State Machine Flow") {
                         appState.runAutoLayout(options: LayoutOptions(algorithm: .stateMachine, direction: .leftToRight))
@@ -118,8 +118,13 @@ struct TopBarHUD: View {
                 .menuStyle(.borderlessButton)
                 .fixedSize()
 
-                Button {
-                    appState.scanRepoPanel()
+                Menu {
+                    Button("Scan Repo — Files + AST Outline…") {
+                        appState.scanRepoPanel(detailLevel: .files)
+                    }
+                    Button("Scan Repo — Deep AST Symbol Graph…") {
+                        appState.scanRepoPanel(detailLevel: .symbols)
+                    }
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "folder.badge.gearshape")
@@ -131,8 +136,9 @@ struct TopBarHUD: View {
                     .padding(.horizontal, 8)
                     .padding(.vertical, 5)
                 }
-                .buttonStyle(.plain)
-                .help("Scan a local Git/code repository into an architecture blueprint")
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help("Scan a local Git/code repository with AST symbol extraction")
 
                 Menu {
                     Button("Export SVG…") { appState.exportPanel(format: "svg") }

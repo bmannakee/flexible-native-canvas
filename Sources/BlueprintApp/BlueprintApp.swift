@@ -19,6 +19,10 @@ struct BlueprintDesktopApp: App {
         }
         _appState = State(initialValue: AppState(initialFileURL: initialURL))
         NSApplication.shared.setActivationPolicy(.regular)
+        if let bundleIcon = Bundle.main.url(forResource: "AppIcon", withExtension: "icns").flatMap({ NSImage(contentsOf: $0) })
+            ?? NSImage(contentsOfFile: "\(FileManager.default.currentDirectoryPath)/Assets/AppIcon-1024.png") {
+            NSApplication.shared.applicationIconImage = bundleIcon
+        }
         NSApplication.shared.activate(ignoringOtherApps: true)
     }
 
@@ -69,12 +73,12 @@ struct BlueprintDesktopApp: App {
                 Button("Command Palette") { appState.showCommandPalette.toggle() }
                     .keyboardShortcut("k", modifiers: [.command])
                 Divider()
-                Button("Auto-Layout (Hierarchical LR)") {
-                    appState.runAutoLayout(options: LayoutOptions(algorithm: .hierarchical, direction: .leftToRight))
+                Button("Auto-Layout (Hierarchical Top → Bottom)") {
+                    appState.runAutoLayout(options: LayoutOptions(algorithm: .hierarchical, direction: .topToBottom))
                 }
                 .keyboardShortcut("l", modifiers: [.command])
-                Button("Auto-Layout (Top → Bottom)") {
-                    appState.runAutoLayout(options: LayoutOptions(algorithm: .hierarchical, direction: .topToBottom))
+                Button("Auto-Layout (Hierarchical Left → Right)") {
+                    appState.runAutoLayout(options: LayoutOptions(algorithm: .hierarchical, direction: .leftToRight))
                 }
                 Button("Auto-Layout (State Machine)") {
                     appState.runAutoLayout(options: LayoutOptions(algorithm: .stateMachine, direction: .leftToRight))

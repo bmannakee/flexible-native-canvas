@@ -32,6 +32,7 @@ public struct IPCRequest: Codable, Sendable {
     public var edgeIds: [String]?
     public var filePath: String?
     public var exportFormat: String?
+    public var detailLevel: RepoDetailLevel?
     public var fitView: Bool?
     public var color: SemanticColor?
     public var sourceAgent: String?
@@ -45,6 +46,7 @@ public struct IPCRequest: Codable, Sendable {
         edgeIds: [String]? = nil,
         filePath: String? = nil,
         exportFormat: String? = nil,
+        detailLevel: RepoDetailLevel? = nil,
         fitView: Bool? = nil,
         color: SemanticColor? = nil,
         sourceAgent: String? = nil
@@ -57,6 +59,7 @@ public struct IPCRequest: Codable, Sendable {
         self.edgeIds = edgeIds
         self.filePath = filePath
         self.exportFormat = exportFormat
+        self.detailLevel = detailLevel
         self.fitView = fitView
         self.color = color
         self.sourceAgent = sourceAgent

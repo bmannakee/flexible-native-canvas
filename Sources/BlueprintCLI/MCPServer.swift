@@ -158,7 +158,7 @@ final class MCPServer {
                 if name == "canvas_replace_diagram" {
                     batch.replaceAll = true
                     if batch.layout == nil {
-                        batch.layout = LayoutOptions(algorithm: .hierarchical, direction: .leftToRight)
+                        batch.layout = LayoutOptions(algorithm: .hierarchical, direction: .topToBottom)
                     }
                     if batch.fitView == nil { batch.fitView = true }
                 }
@@ -201,10 +201,10 @@ final class MCPServer {
 
             case "canvas_auto_layout":
                 let algoStr = args["algorithm"] as? String ?? "hierarchical"
-                let dirStr = args["direction"] as? String ?? "lr"
+                let dirStr = args["direction"] as? String ?? "tb"
                 let opts = LayoutOptions(
                     algorithm: LayoutAlgorithm(rawValue: algoStr) ?? .hierarchical,
-                    direction: LayoutDirection(rawValue: dirStr) ?? .leftToRight,
+                    direction: LayoutDirection(rawValue: dirStr) ?? .topToBottom,
                     nodeIds: args["nodeIds"] as? [String]
                 )
                 if let filePath = args["filePath"] as? String, !client.isServerReachable() {
@@ -246,19 +246,36 @@ final class MCPServer {
                 guard let path = args["path"] as? String else {
                     return ("Missing 'path' parameter", true)
                 }
+                let detail = (args["detailLevel"] as? String).flatMap(RepoDetailLevel.init(rawValue:)) ?? .files
+                let scanOpts = RepoScanOptions(detailLevel: detail, direction: .topToBottom)
                 if let outPath = args["outFile"] as? String {
-                    let doc = try RepoAnalyzer.scan(directory: URL(fileURLWithPath: path))
+                    let doc = try RepoAnalyzer.scan(directory: URL(fileURLWithPath: path), options: scanOpts)
                     try doc.save(to: URL(fileURLWithPath: outPath))
                     if client.isServerReachable() {
                         _ = try? client.send(IPCRequest(command: .openFile, filePath: outPath, sourceAgent: "MCP Agent"))
                     }
-                    return ("Scanned repo \(path): \(doc.nodes.count) nodes, \(doc.edges.count) edges -> saved to \(outPath)", false)
+                    return ("Scanned repo \(path) (\(detail.rawValue)): \(doc.nodes.count) nodes, \(doc.edges.count) edges -> saved to \(outPath)", false)
                 }
-                let resp = try client.send(IPCRequest(command: .scanRepo, filePath: path, sourceAgent: "MCP Agent"))
+                let resp = try client.send(IPCRequest(command: .scanRepo, filePath: path, detailLevel: detail, sourceAgent: "MCP Agent"))
                 if resp.ok, let st = resp.status {
-                    return ("Scanned repo live into canvas: \(st.nodeCount) nodes, \(st.edgeCount) edges.", false)
+                    return ("Scanned repo live into canvas (\(detail.rawValue)): \(st.nodeCount) nodes, \(st.edgeCount) edges.", false)
                 }
                 return (resp.error ?? "Scan failed", true)
+
+            case "canvas_inspect_ast":
+                guard let path = args["path"] as? String else {
+                    return ("Missing 'path' parameter", true)
+                }
+                let url = URL(fileURLWithPath: path)
+                let source = try String(contentsOf: url, encoding: .utf8)
+                let ext = url.pathExtension.lowercased()
+                let langMap = ["swift": "swift", "ts": "typescript", "tsx": "typescript", "js": "javascript", "jsx": "javascript", "py": "python", "rs": "rust", "go": "go"]
+                let lang = (args["language"] as? String) ?? langMap[ext] ?? ext
+                let ast = CodeASTExtractor.extract(source: source, language: lang)
+                let enc = JSONEncoder()
+                enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+                let data = try enc.encode(ast)
+                return (String(data: data, encoding: .utf8) ?? "{}", false)
 
             case "canvas_export":
                 let format = (args["format"] as? String ?? "svg").lowercased()
@@ -530,12 +547,25 @@ final class MCPServer {
             ],
             [
                 "name": "canvas_scan_repo",
-                "description": "Scan a local code repository and populate the live Blueprint canvas with module containers, file/symbol nodes with clickable codeRefs, and dependency edges.",
+                "description": "Scan a local code repository using deep AST extraction and populate the live Blueprint canvas (top-to-bottom hierarchical layout) with module containers, file or symbol nodes, clickable file:line codeRefs, and conformance/usage/import edges.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
                         "path": ["type": "string", "description": "Absolute path to the repository directory"],
+                        "detailLevel": ["type": "string", "enum": ["files", "symbols"], "description": "'files' (default) shows files with AST outlines; 'symbols' promotes classes/structs/protocols/interfaces to first-class nodes"],
                         "outFile": ["type": "string", "description": "Optional .canvas path to save the generated diagram"]
+                    ],
+                    "required": ["path"]
+                ]
+            ],
+            [
+                "name": "canvas_inspect_ast",
+                "description": "Extract structured AST symbols (classes, structs, enums, actors, protocols, interfaces, traits, functions, nested methods, line ranges, supertypes, imports, type references) from any Swift, TypeScript/JS, Python, Rust, or Go source file.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "path": ["type": "string", "description": "Path to the source file"],
+                        "language": ["type": "string", "description": "Optional language override (swift, typescript, javascript, python, rust, go)"]
                     ],
                     "required": ["path"]
                 ]

@@ -158,9 +158,9 @@ public enum DemoDocuments {
             to: &doc,
             options: LayoutOptions(
                 algorithm: .hierarchical,
-                direction: .leftToRight,
-                nodeSpacing: 34,
-                rankSpacing: 110,
+                direction: .topToBottom,
+                nodeSpacing: 36,
+                rankSpacing: 88,
                 groupPadding: 34,
                 snapToGrid: 20
             )

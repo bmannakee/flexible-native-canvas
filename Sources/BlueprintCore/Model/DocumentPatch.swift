@@ -23,9 +23,9 @@ public struct LayoutOptions: Codable, Sendable, Equatable {
 
     public init(
         algorithm: LayoutAlgorithm = .hierarchical,
-        direction: LayoutDirection = .leftToRight,
-        nodeSpacing: Double = 44,
-        rankSpacing: Double = 96,
+        direction: LayoutDirection = .topToBottom,
+        nodeSpacing: Double = 40,
+        rankSpacing: Double = 88,
         groupPadding: Double = 36,
         snapToGrid: Double = 20,
         nodeIds: [String]? = nil
@@ -37,6 +37,21 @@ public struct LayoutOptions: Codable, Sendable, Equatable {
         self.groupPadding = groupPadding
         self.snapToGrid = snapToGrid
         self.nodeIds = nodeIds
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case algorithm, direction, nodeSpacing, rankSpacing, groupPadding, snapToGrid, nodeIds
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.algorithm = try c.decodeIfPresent(LayoutAlgorithm.self, forKey: .algorithm) ?? .hierarchical
+        self.direction = try c.decodeIfPresent(LayoutDirection.self, forKey: .direction) ?? .topToBottom
+        self.nodeSpacing = try c.decodeIfPresent(Double.self, forKey: .nodeSpacing) ?? 40
+        self.rankSpacing = try c.decodeIfPresent(Double.self, forKey: .rankSpacing) ?? 88
+        self.groupPadding = try c.decodeIfPresent(Double.self, forKey: .groupPadding) ?? 36
+        self.snapToGrid = try c.decodeIfPresent(Double.self, forKey: .snapToGrid) ?? 20
+        self.nodeIds = try c.decodeIfPresent([String].self, forKey: .nodeIds)
     }
 }
 
