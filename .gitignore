@@ -1,0 +1,11 @@
+.DS_Store
+/.build
+/Packages
+xcuserdata/
+DerivedData/
+.swiftpm/xcode/xcuserdata/
+.swiftpm/configuration/
+*.xcodeproj
+/dist/
+/*.app
+*.sock
