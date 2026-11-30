@@ -98,6 +98,11 @@ public enum SemanticColor: String, Codable, Sendable, CaseIterable {
     }
 
     public func accent(for theme: ThemeMode) -> RGBAColor {
+        let cfg = ThemeRegistry.shared.config
+        let overrides = (theme == .blueprintDark) ? cfg.dark.accents : cfg.light.accents
+        if let customHex = overrides[self] {
+            return RGBAColor(hex: customHex)
+        }
         switch theme {
         case .blueprintDark:
             switch self {
@@ -115,12 +120,12 @@ public enum SemanticColor: String, Codable, Sendable, CaseIterable {
             switch self {
             case .cyan: return RGBAColor(hex: "#0284C7")
             case .blue: return RGBAColor(hex: "#2563EB")
-            case .emerald: return RGBAColor(hex: "#059669")
-            case .amber: return RGBAColor(hex: "#D97706")
-            case .violet: return RGBAColor(hex: "#7C3AED")
-            case .rose: return RGBAColor(hex: "#E11D48")
-            case .orange: return RGBAColor(hex: "#EA580C")
-            case .teal: return RGBAColor(hex: "#0D9488")
+            case .emerald: return RGBAColor(hex: "#047857")
+            case .amber: return RGBAColor(hex: "#B45309")
+            case .violet: return RGBAColor(hex: "#6D28D9")
+            case .rose: return RGBAColor(hex: "#BE123C")
+            case .orange: return RGBAColor(hex: "#C2410C")
+            case .teal: return RGBAColor(hex: "#0F766E")
             case .slate: return RGBAColor(hex: "#475569")
             }
         }
@@ -180,40 +185,49 @@ public struct BlueprintPalette: Sendable {
     public let guideLine: RGBAColor
 
     public static func palette(for theme: ThemeMode) -> BlueprintPalette {
+        let cfg = ThemeRegistry.shared.config
+        let ov = (theme == .blueprintDark) ? cfg.dark : cfg.light
+
+        func pick(_ overrideHex: String?, default defaultColor: RGBAColor) -> RGBAColor {
+            guard let hex = overrideHex else { return defaultColor }
+            let cleaned = hex.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
+            return RGBAColor(hex: hex, alpha: cleaned.count == 8 ? 1.0 : defaultColor.a)
+        }
+
         switch theme {
         case .blueprintDark:
             return BlueprintPalette(
-                canvasBackground: RGBAColor(hex: "#090D16"),
-                gridMinor: RGBAColor(hex: "#182338", alpha: 0.68),
-                gridMajor: RGBAColor(hex: "#233554", alpha: 0.72),
-                gridOrigin: RGBAColor(hex: "#38BDF8", alpha: 0.28),
-                surface: RGBAColor(hex: "#0F172A", alpha: 0.94),
-                surfaceElevated: RGBAColor(hex: "#162036", alpha: 0.96),
-                borderSubtle: RGBAColor(hex: "#26354E", alpha: 0.9),
-                textPrimary: RGBAColor(hex: "#E6EDF7"),
-                textSecondary: RGBAColor(hex: "#94A3B8"),
-                textMuted: RGBAColor(hex: "#64748B"),
-                edgeDefault: RGBAColor(hex: "#64748B"),
-                selectionAccent: RGBAColor(hex: "#38BDF8"),
-                agentPulse: RGBAColor(hex: "#22D3EE"),
-                guideLine: RGBAColor(hex: "#F43F5E", alpha: 0.85)
+                canvasBackground: pick(ov.background, default: RGBAColor(hex: "#090D16")),
+                gridMinor: pick(ov.gridMinor, default: RGBAColor(hex: "#182338", alpha: 0.68)),
+                gridMajor: pick(ov.gridMajor, default: RGBAColor(hex: "#233554", alpha: 0.72)),
+                gridOrigin: pick(ov.gridOrigin, default: RGBAColor(hex: "#38BDF8", alpha: 0.28)),
+                surface: pick(ov.surface, default: RGBAColor(hex: "#0F172A", alpha: 0.94)),
+                surfaceElevated: pick(ov.surfaceElevated, default: RGBAColor(hex: "#162036", alpha: 0.96)),
+                borderSubtle: pick(ov.border, default: RGBAColor(hex: "#26354E", alpha: 0.9)),
+                textPrimary: pick(ov.textPrimary, default: RGBAColor(hex: "#E6EDF7")),
+                textSecondary: pick(ov.textSecondary, default: RGBAColor(hex: "#94A3B8")),
+                textMuted: pick(ov.textMuted, default: RGBAColor(hex: "#64748B")),
+                edgeDefault: pick(ov.edgeDefault, default: RGBAColor(hex: "#64748B")),
+                selectionAccent: pick(ov.selectionAccent, default: RGBAColor(hex: "#38BDF8")),
+                agentPulse: pick(ov.agentPulse, default: RGBAColor(hex: "#22D3EE")),
+                guideLine: pick(ov.guideLine, default: RGBAColor(hex: "#F43F5E", alpha: 0.85))
             )
         case .blueprintLight:
             return BlueprintPalette(
-                canvasBackground: RGBAColor(hex: "#F4F7FB"),
-                gridMinor: RGBAColor(hex: "#D6E1EF", alpha: 0.85),
-                gridMajor: RGBAColor(hex: "#BDD0E8", alpha: 0.85),
-                gridOrigin: RGBAColor(hex: "#0284C7", alpha: 0.30),
-                surface: RGBAColor(hex: "#FFFFFF", alpha: 0.96),
-                surfaceElevated: RGBAColor(hex: "#F8FAFC", alpha: 0.98),
-                borderSubtle: RGBAColor(hex: "#CBD5E1", alpha: 0.95),
-                textPrimary: RGBAColor(hex: "#0F172A"),
-                textSecondary: RGBAColor(hex: "#475569"),
-                textMuted: RGBAColor(hex: "#64748B"),
-                edgeDefault: RGBAColor(hex: "#64748B"),
-                selectionAccent: RGBAColor(hex: "#0284C7"),
-                agentPulse: RGBAColor(hex: "#06B6D4"),
-                guideLine: RGBAColor(hex: "#E11D48", alpha: 0.85)
+                canvasBackground: pick(ov.background, default: RGBAColor(hex: "#F7F9FC")),
+                gridMinor: pick(ov.gridMinor, default: RGBAColor(hex: "#DCE5F0", alpha: 0.85)),
+                gridMajor: pick(ov.gridMajor, default: RGBAColor(hex: "#C4D4E8", alpha: 0.85)),
+                gridOrigin: pick(ov.gridOrigin, default: RGBAColor(hex: "#0284C7", alpha: 0.28)),
+                surface: pick(ov.surface, default: RGBAColor(hex: "#FFFFFF", alpha: 0.96)),
+                surfaceElevated: pick(ov.surfaceElevated, default: RGBAColor(hex: "#F1F5F9", alpha: 0.98)),
+                borderSubtle: pick(ov.border, default: RGBAColor(hex: "#CBD5E1", alpha: 0.95)),
+                textPrimary: pick(ov.textPrimary, default: RGBAColor(hex: "#0F172A")),
+                textSecondary: pick(ov.textSecondary, default: RGBAColor(hex: "#334155")),
+                textMuted: pick(ov.textMuted, default: RGBAColor(hex: "#64748B")),
+                edgeDefault: pick(ov.edgeDefault, default: RGBAColor(hex: "#64748B")),
+                selectionAccent: pick(ov.selectionAccent, default: RGBAColor(hex: "#0284C7")),
+                agentPulse: pick(ov.agentPulse, default: RGBAColor(hex: "#0891B2")),
+                guideLine: pick(ov.guideLine, default: RGBAColor(hex: "#E11D48", alpha: 0.85))
             )
         }
     }

@@ -344,6 +344,12 @@ final class MCPServer {
                 ))
                 return (resp.ok ? "Saved canvas tab \(resp.tabId ?? "") to \(args["filePath"] as? String ?? resp.status?.filePath ?? "disk")." : (resp.error ?? "Save failed"), !resp.ok)
 
+            case "canvas_set_theme":
+                let raw = (args["theme"] as? String ?? "toggle").lowercased()
+                let parsed = raw == "toggle" ? nil : BlueprintConfig.parseThemeName(raw)
+                let resp = try client.send(IPCRequest(command: .setTheme, theme: parsed, sourceAgent: "MCP Agent"))
+                return (resp.ok ? "Global theme switched to \(resp.status?.theme.rawValue ?? raw)." : (resp.error ?? "Theme switch failed"), !resp.ok)
+
             default:
                 return ("Unknown tool: \(name)", true)
             }
@@ -676,6 +682,16 @@ final class MCPServer {
                     "properties": [
                         "canvas": canvasParam,
                         "filePath": ["type": "string", "description": "Optional destination path (defaults to the tab's bound file)"]
+                    ]
+                ]
+            ],
+            [
+                "name": "canvas_set_theme",
+                "description": "Switch Blueprint's global color scheme ('dark', 'light', or 'toggle') across the entire app window and all open tabs.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "theme": ["type": "string", "enum": ["dark", "light", "toggle"]]
                     ]
                 ]
             ]

@@ -142,8 +142,17 @@ struct CommandPaletteView: View {
             CommandPaletteItem(title: "Export JSON Canvas 1.0…", subtitle: "Standard .canvas format", icon: "doc.text", shortcut: nil) {
                 appState.exportPanel(format: "jsoncanvas")
             },
-            CommandPaletteItem(title: "Toggle Blueprint Dark / Light Theme", subtitle: "Switch visual palette", icon: "circle.lefthalf.filled", shortcut: "⌘⇧T") {
+            CommandPaletteItem(title: "Toggle Blueprint Dark / Light Theme", subtitle: "Applies globally across all open tabs", icon: "circle.lefthalf.filled", shortcut: "⌘⇧T") {
                 appState.toggleTheme()
+            },
+            CommandPaletteItem(title: "Switch Theme: Dark", subtitle: "Use dark color scheme (from config.toml or default)", icon: "moon.stars", shortcut: nil) {
+                appState.setTheme(.blueprintDark)
+            },
+            CommandPaletteItem(title: "Switch Theme: Light", subtitle: "Use light color scheme (from config.toml or default)", icon: "sun.max", shortcut: nil) {
+                appState.setTheme(.blueprintLight)
+            },
+            CommandPaletteItem(title: "Reload config.toml", subtitle: BlueprintConfig.resolvedConfigURL().path, icon: "arrow.clockwise", shortcut: nil) {
+                appState.reloadConfigFromDisk()
             },
             CommandPaletteItem(title: "Load Template: Architecture Blueprint", subtitle: "Demo codebase architecture", icon: "cpu", shortcut: nil) {
                 appState.loadTemplate(DemoDocuments.engineArchitecture())

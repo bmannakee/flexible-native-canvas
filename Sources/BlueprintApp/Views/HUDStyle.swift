@@ -12,15 +12,11 @@ struct HUDColors {
     var palette: BlueprintPalette { BlueprintPalette.palette(for: theme) }
 
     var panelBg: Color {
-        theme == .blueprintDark
-            ? Color(.sRGB, red: 0.055, green: 0.082, blue: 0.135, opacity: 0.88)
-            : Color(.sRGB, red: 0.985, green: 0.99, blue: 1.0, opacity: 0.92)
+        palette.surface.withAlpha(theme == .blueprintDark ? 0.90 : 0.94).swiftUIColor
     }
 
     var fieldBg: Color {
-        theme == .blueprintDark
-            ? Color(.sRGB, red: 0.035, green: 0.055, blue: 0.095, opacity: 0.92)
-            : Color(.sRGB, red: 0.94, green: 0.96, blue: 0.985, opacity: 0.95)
+        palette.surfaceElevated.withAlpha(0.92).swiftUIColor
     }
 
     var border: Color { palette.borderSubtle.swiftUIColor }

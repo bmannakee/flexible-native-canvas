@@ -164,16 +164,40 @@ struct TopBarHUD: View {
 
                 Divider().frame(height: 16).overlay(c.border)
 
-                Button {
-                    appState.toggleTheme()
-                } label: {
-                    Image(systemName: appState.theme == .blueprintDark ? "sun.max" : "moon.stars")
-                        .font(.system(size: 12))
-                        .foregroundStyle(c.textSecondary)
-                        .frame(width: 24, height: 24)
+                // Global Light / Dark Theme Switcher
+                HStack(spacing: 2) {
+                    Button {
+                        appState.setTheme(.blueprintDark)
+                    } label: {
+                        Image(systemName: "moon.stars.fill")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(appState.theme == .blueprintDark ? c.accent : c.textMuted)
+                            .frame(width: 22, height: 20)
+                            .background(
+                                appState.theme == .blueprintDark ? c.accent.opacity(0.16) : Color.clear,
+                                in: RoundedRectangle(cornerRadius: 4)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .help("Dark Blueprint Theme (⌘⇧T)")
+
+                    Button {
+                        appState.setTheme(.blueprintLight)
+                    } label: {
+                        Image(systemName: "sun.max.fill")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(appState.theme == .blueprintLight ? c.accent : c.textMuted)
+                            .frame(width: 22, height: 20)
+                            .background(
+                                appState.theme == .blueprintLight ? c.accent.opacity(0.16) : Color.clear,
+                                in: RoundedRectangle(cornerRadius: 4)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .help("Light Blueprint Theme (⌘⇧T)")
                 }
-                .buttonStyle(.plain)
-                .help("Toggle Blueprint Dark / Light")
+                .padding(2)
+                .background(c.fieldBg, in: RoundedRectangle(cornerRadius: 5))
 
                 Button {
                     withAnimation(.easeOut(duration: 0.16)) { appState.showInspector.toggle() }

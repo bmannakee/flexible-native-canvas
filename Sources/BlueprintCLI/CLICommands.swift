@@ -291,6 +291,25 @@ enum CLICommands {
                 }
                 return 0
 
+            case "theme":
+                let modeArg = positionalArgs(in: rest).first?.lowercased() ?? "toggle"
+                let resolved: ThemeMode?
+                if modeArg == "toggle" {
+                    resolved = nil
+                } else if let parsed = BlueprintConfig.parseThemeName(modeArg) {
+                    resolved = parsed
+                } else {
+                    fputs("Usage: blueprint theme <dark|light|toggle>\n", stderr)
+                    return 1
+                }
+                let resp = try client.send(IPCRequest(command: .setTheme, theme: resolved, sourceAgent: "CLI"))
+                if resp.ok {
+                    print("Theme set to \(resp.status?.theme.rawValue ?? modeArg).")
+                    return 0
+                }
+                fputs("Error: \(resp.error ?? "Failed to set theme")\n", stderr)
+                return 1
+
             case "open":
                 let filePath = positionalArgs(in: rest).first.map { URL(fileURLWithPath: $0).standardizedFileURL.path }
                 let bg = rest.contains("--background")
@@ -412,6 +431,7 @@ enum CLICommands {
           blueprint layout [--algorithm hierarchical|ladder|stateMachine|grid|force] [--direction tb|lr] [--exclude id1,id2] [--canvas <tab>]
           blueprint focus [nodeId ...] [--canvas <tab>]
           blueprint highlight [nodeId ...] [--canvas <tab>]
+          blueprint theme <dark|light|toggle>    Switch global app theme across all open tabs
           blueprint scan-repo [dir] [--detail files|symbols] [--out f]
           blueprint inspect-ast <file>
           blueprint export <svg|png|mermaid|jsoncanvas> [--out <path>] [--canvas <tab>] [--file <in.canvas>]

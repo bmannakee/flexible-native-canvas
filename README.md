@@ -99,6 +99,42 @@ With `Blueprint.app` open, changes appear instantaneously:
 
 ---
 
+## Configuration (`config.toml`)
+
+Blueprint works out of the box with **zero configuration** and never auto-creates config files. If you want to set your default startup theme (`"dark"` or `"light"`) or customize either color scheme, deploy the optional [config.example.toml](config.example.toml) yourself.
+
+### Config Search Order
+1. `$BLUEPRINT_CONFIG` (if set)
+2. `$XDG_CONFIG_HOME/blueprint/config.toml` (if `XDG_CONFIG_HOME` is set)
+3. `~/.config/blueprint/config.toml` (default)
+
+### Deploying `config.toml` (Optional)
+`install.sh` intentionally does **not** install a config file so you (or your setup agent) can choose how to manage dotfiles (e.g. symlink from your dotfiles repo, copy, or omit):
+
+```bash
+mkdir -p ~/.config/blueprint
+curl -fsSL https://raw.githubusercontent.com/bmannakee/flexible-native-canvas/main/config.example.toml \
+  -o ~/.config/blueprint/config.toml
+```
+
+Or from a local clone:
+```bash
+mkdir -p ~/.config/blueprint
+cp config.example.toml ~/.config/blueprint/config.toml
+```
+
+Every key is optional—for example, a minimal config to default to Light mode is simply:
+```toml
+theme = "light"
+```
+
+### Switching Themes Live
+- **In-app**: Click the **Moon / Sun** toggle in the top bar, press `⌘⇧T`, or open the Command Palette (`⌘K` → *Switch Theme*). Theme switches apply globally across the entire app window and all open tabs.
+- **Hot-reload**: Editing an existing `~/.config/blueprint/config.toml` reloads color schemes automatically while Blueprint is running.
+- **CLI / MCP**: Run `blueprint theme light` / `blueprint theme dark` / `blueprint theme toggle`, or call the `canvas_set_theme` MCP tool.
+
+---
+
 ## Keyboard Shortcuts
 
 | Shortcut | Action |

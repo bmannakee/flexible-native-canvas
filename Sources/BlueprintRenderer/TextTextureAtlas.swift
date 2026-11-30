@@ -49,6 +49,7 @@ public final class TextTextureCache: @unchecked Sendable {
         hasher.combine(node.color)
         hasher.combine(node.customHex)
         hasher.combine(theme)
+        hasher.combine(ThemeRegistry.shared.revision)
         hasher.combine(Int(round(scale * 10)))
         let keyHash = hasher.finalize()
 
@@ -127,6 +128,7 @@ public final class TextTextureCache: @unchecked Sendable {
         hasher.combine(Int(round(node.width)))
         hasher.combine(Int(round(node.height)))
         hasher.combine(theme)
+        hasher.combine(ThemeRegistry.shared.revision)
         hasher.combine(Int(round(scale * 10)))
         let keyHash = hasher.finalize()
 
@@ -165,6 +167,7 @@ public final class TextTextureCache: @unchecked Sendable {
         hasher.combine(label)
         hasher.combine(accent)
         hasher.combine(theme)
+        hasher.combine(ThemeRegistry.shared.revision)
         hasher.combine(Int(round(scale * 10)))
         let keyHash = hasher.finalize()
 

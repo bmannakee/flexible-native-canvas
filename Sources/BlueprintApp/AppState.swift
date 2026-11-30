@@ -91,14 +91,20 @@ public final class AppState: BlueprintMetalViewDelegate {
     private var agentPulseTask: Task<Void, Never>?
 
     private var ipcServer: IPCServer?
+    private var configWatcher: FileWatcher?
+    public var configRevision: Int = 1
 
     public init(initialFileURL: URL? = nil) {
-        let initialDoc: CanvasDocument
+        let loadedConfig = ThemeRegistry.shared.reloadFromDisk()
+        let initialTheme = loadedConfig.defaultTheme
+
+        var initialDoc: CanvasDocument
         if let url = initialFileURL, let loaded = try? CanvasDocument.load(from: url) {
             initialDoc = loaded
         } else {
             initialDoc = DemoDocuments.engineArchitecture()
         }
+        initialDoc.theme = initialTheme
 
         let firstId = "tab-1"
         self.nextTabCounter = 2
@@ -106,26 +112,50 @@ public final class AppState: BlueprintMetalViewDelegate {
         self.tabs = [firstTab]
         self.activeTabId = firstId
         self.documentTitle = initialDoc.title
-        self.theme = initialDoc.theme
+        self.theme = initialTheme
         self.nodeCount = initialDoc.nodes.count
         self.edgeCount = initialDoc.edges.count
+        self.configRevision = ThemeRegistry.shared.revision
 
         attachFileWatcher(to: firstTab)
         if let url = initialFileURL {
             firstTab.fileWatcher?.watch(url: url)
         }
+        setupConfigWatcher()
         startIPCServer()
     }
 
     public func attach(metalView: BlueprintMetalView) {
         self.metalView = metalView
         metalView.interactionDelegate = self
+        metalView.renderer.activeTheme = theme
         metalView.renderer.onTelemetry = { [weak self] t in
             self?.fps = t.fps
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
             self?.fitView(animated: false)
         }
+    }
+
+    private func setupConfigWatcher() {
+        let cfgURL = BlueprintConfig.resolvedConfigURL()
+        // Never create config.toml or its directory; only watch if the file or its parent directory already exists.
+        let parentExists = FileManager.default.fileExists(atPath: cfgURL.deletingLastPathComponent().path)
+        guard parentExists else { return }
+        let watcher = FileWatcher { [weak self] url in
+            Task { @MainActor [weak self] in
+                self?.reloadConfigFromDisk(url: url)
+            }
+        }
+        watcher.watch(url: cfgURL)
+        self.configWatcher = watcher
+    }
+
+    public func reloadConfigFromDisk(url: URL? = nil) {
+        let loaded = ThemeRegistry.shared.reloadFromDisk(url: url)
+        configRevision = ThemeRegistry.shared.revision
+        setTheme(loaded.defaultTheme, announce: false)
+        flashAgentActivity("Config", detail: "reloaded config.toml")
     }
 
     // MARK: - Multi-Tab Lifecycle
@@ -136,9 +166,11 @@ public final class AppState: BlueprintMetalViewDelegate {
         fileURL: URL? = nil,
         focus: Bool = true
     ) -> CanvasSession {
+        var themedDoc = document
+        themedDoc.theme = theme
         let id = "tab-\(nextTabCounter)"
         nextTabCounter += 1
-        let tab = CanvasSession(id: id, document: document, fileURL: fileURL)
+        let tab = CanvasSession(id: id, document: themedDoc, fileURL: fileURL)
         attachFileWatcher(to: tab)
         if let url = fileURL {
             tab.fileWatcher?.watch(url: url)
@@ -465,11 +497,19 @@ public final class AppState: BlueprintMetalViewDelegate {
             }
             let format = (req.exportFormat ?? "svg").lowercased()
             do {
-                let (textOut, savedPath) = try performExport(document: tab.engine.document, format: format, outPath: req.filePath)
+                var exportDoc = tab.engine.document
+                exportDoc.theme = theme
+                let (textOut, savedPath) = try performExport(document: exportDoc, format: format, outPath: req.filePath)
                 return IPCResponse(id: req.id, ok: true, tabId: tab.id, exportedText: textOut, exportedPath: savedPath)
             } catch {
                 return IPCResponse(id: req.id, ok: false, error: error.localizedDescription)
             }
+
+        case .setTheme:
+            let nextTheme = req.theme ?? (theme == .blueprintDark ? .blueprintLight : .blueprintDark)
+            setTheme(nextTheme, announce: false)
+            flashAgentActivity(req.sourceAgent ?? "CLI", detail: nextTheme == .blueprintDark ? "theme:dark" : "theme:light")
+            return IPCResponse(id: req.id, ok: true, tabId: activeTabId, status: currentStatusInfo())
         }
     }
 
@@ -541,9 +581,21 @@ public final class AppState: BlueprintMetalViewDelegate {
 
     public func toggleTheme() {
         let next: ThemeMode = (theme == .blueprintDark) ? .blueprintLight : .blueprintDark
-        engine.apply(BatchMutation(theme: next))
-        syncUIFromEngine(markDirty: true)
+        setTheme(next, announce: false)
+    }
+
+    /// Applies the chosen theme globally across the entire app window and all open tabs.
+    public func setTheme(_ mode: ThemeMode, announce: Bool = false) {
+        theme = mode
+        metalView?.renderer.activeTheme = mode
+        for tab in tabs {
+            tab.engine.apply(BatchMutation(theme: mode), recordUndo: false)
+        }
+        revision += 1
         metalView?.requestRedraw()
+        if announce {
+            flashAgentActivity("Theme", detail: mode == .blueprintDark ? "Dark" : "Light")
+        }
     }
 
     public func runAutoLayout(options: LayoutOptions = LayoutOptions(), sourceLabel: String? = nil) {
@@ -821,7 +873,9 @@ public final class AppState: BlueprintMetalViewDelegate {
         panel.title = "Export as \(format.uppercased())"
         panel.nameFieldStringValue = "\(documentTitle.lowercased().replacingOccurrences(of: " ", with: "-")).\(ext)"
         if panel.runModal() == .OK, let url = panel.url {
-            _ = try? performExport(document: engine.document, format: format, outPath: url.path)
+            var exportDoc = engine.document
+            exportDoc.theme = theme
+            _ = try? performExport(document: exportDoc, format: format, outPath: url.path)
             flashAgentActivity("Export", detail: url.lastPathComponent)
         }
     }
@@ -977,10 +1031,9 @@ public final class AppState: BlueprintMetalViewDelegate {
 
     private func syncUIFromEngine(markDirty: Bool) {
         documentTitle = engine.document.title
-        theme = engine.document.theme
         nodeCount = engine.document.nodes.count
         edgeCount = engine.document.edges.count
-        revision = engine.revision + tabs.count
+        revision = engine.revision + tabs.count + configRevision
         if markDirty {
             activeTab.isDirty = true
             isDirty = true

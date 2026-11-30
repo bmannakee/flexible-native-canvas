@@ -89,6 +89,8 @@ public final class MetalCanvasRenderer: NSObject, MTKViewDelegate {
 
     public var engine: GraphEngine
     public var camera: CameraController
+    /// Global app-wide theme override (applies across all tabs consistently).
+    public var activeTheme: ThemeMode?
     public var overlay = CanvasInteractionOverlay()
     public var onTelemetry: ((RenderTelemetry) -> Void)?
 
@@ -221,7 +223,8 @@ public final class MetalCanvasRenderer: NSObject, MTKViewDelegate {
         textCache.beginFrame()
 
         let doc = engine.document
-        let palette = BlueprintPalette.palette(for: doc.theme)
+        let effectiveTheme = activeTheme ?? doc.theme
+        let palette = BlueprintPalette.palette(for: effectiveTheme)
         let now = Float(frameStart - startTime)
 
         var uniforms = FrameUniforms(
@@ -230,7 +233,7 @@ public final class MetalCanvasRenderer: NSObject, MTKViewDelegate {
             zoom: Float(camera.zoom),
             time: now,
             backingScale: Float(scale),
-            isLightTheme: doc.theme == .blueprintLight ? 1.0 : 0.0,
+            isLightTheme: effectiveTheme == .blueprintLight ? 1.0 : 0.0,
             bgColor: simd4(palette.canvasBackground),
             gridMinorColor: simd4(palette.gridMinor),
             gridMajorColor: simd4(palette.gridMajor),
@@ -262,18 +265,18 @@ public final class MetalCanvasRenderer: NSObject, MTKViewDelegate {
         }
 
         // Pass 2a: Container Nodes (behind edges)
-        drawNodesBatch(enc: enc, nodes: containerNodes, uniforms: &uniforms, theme: doc.theme, now: frameStart)
-        drawNodeTextQuads(enc: enc, nodes: containerNodes, uniforms: &uniforms, theme: doc.theme, backingScale: scale)
+        drawNodesBatch(enc: enc, nodes: containerNodes, uniforms: &uniforms, theme: effectiveTheme, now: frameStart)
+        drawNodeTextQuads(enc: enc, nodes: containerNodes, uniforms: &uniforms, theme: effectiveTheme, backingScale: scale)
 
         // Pass 3: Edge lines & arrowheads (labels deferred to Pass 4 above leaf nodes!)
-        let (visibleEdgeCount, deferredEdgeLabels) = drawEdgesPass(enc: enc, doc: doc, uniforms: &uniforms, visibleWorld: visibleWorld, palette: palette)
+        let (visibleEdgeCount, deferredEdgeLabels) = drawEdgesPass(enc: enc, doc: doc, theme: effectiveTheme, uniforms: &uniforms, visibleWorld: visibleWorld, palette: palette)
 
         // Pass 2b: Foreground Leaf Nodes + Crisp CoreText Cards (including state circle captions!)
-        drawNodesBatch(enc: enc, nodes: leafNodes, uniforms: &uniforms, theme: doc.theme, now: frameStart)
-        drawNodeTextQuads(enc: enc, nodes: leafNodes, uniforms: &uniforms, theme: doc.theme, backingScale: scale)
+        drawNodesBatch(enc: enc, nodes: leafNodes, uniforms: &uniforms, theme: effectiveTheme, now: frameStart)
+        drawNodeTextQuads(enc: enc, nodes: leafNodes, uniforms: &uniforms, theme: effectiveTheme, backingScale: scale)
 
         // Pass 4: Edge Label Pills on top of leaf nodes so labels are never hidden
-        drawEdgeLabelsPass(enc: enc, labels: deferredEdgeLabels, uniforms: &uniforms, theme: doc.theme, backingScale: scale)
+        drawEdgeLabelsPass(enc: enc, labels: deferredEdgeLabels, uniforms: &uniforms, theme: effectiveTheme, backingScale: scale)
 
         // Pass 5: Interactive Overlays (Alignment Guides, Ports, Resize Handles, Draft Edge, Marquee)
         drawOverlaysPass(enc: enc, doc: doc, uniforms: &uniforms, palette: palette)
@@ -402,6 +405,7 @@ public final class MetalCanvasRenderer: NSObject, MTKViewDelegate {
     private func drawEdgesPass(
         enc: MTLRenderCommandEncoder,
         doc: CanvasDocument,
+        theme: ThemeMode,
         uniforms: inout FrameUniforms,
         visibleWorld: Rect2D,
         palette: BlueprintPalette
@@ -430,7 +434,7 @@ public final class MetalCanvasRenderer: NSObject, MTKViewDelegate {
             let isSelected = overlay.selectedEdgeIds.contains(edge.id)
             let isHovered = overlay.hoveredEdgeId == edge.id
             let isHighlighted = overlay.highlightedEdgeIds.contains(edge.id)
-            let baseColor = isSelected ? palette.selectionAccent : edge.resolvedColor(for: doc.theme)
+            let baseColor = isSelected ? palette.selectionAccent : edge.resolvedColor(for: theme)
             let color4 = simd4(baseColor)
 
             var styleFlags: UInt32 = 0

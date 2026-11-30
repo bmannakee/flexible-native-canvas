@@ -540,4 +540,62 @@ final class BlueprintTests: XCTestCase {
         let lp2 = hubRoutes["h2"]!.labelPosition
         XCTAssertGreaterThan(lp1.distance(to: lp2), 18.0)
     }
+
+    func testConfigTOMLParsingMissingFallbackAndThemeOverrides() throws {
+        // 1. Missing config file falls back cleanly to built-in defaults without creating anything
+        let missingURL = URL(fileURLWithPath: "/tmp/blueprint-definitely-missing-\(UUID().uuidString)/config.toml")
+        let fallback = BlueprintConfig.loadIfPresent(from: missingURL)
+        XCTAssertEqual(fallback, .default)
+        XCTAssertEqual(fallback.defaultTheme, .blueprintDark)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: missingURL.path))
+
+        // 2. Partial TOML overrides default theme & individual colors while keeping defaults intact
+        let toml = """
+        # Comment line
+        theme = "light"
+        unknown_key = "ignored"
+
+        [themes.light]
+        background = "#FAF8F5"   # warm paper inline comment
+        text_primary = "#111827"
+        border = "not-a-hex"     # invalid hex safely ignored
+
+        [themes.light.accents]
+        cyan = "#0369A1"
+
+        [themes.dark.accents]
+        emerald = "#10B981"
+        """
+        let parsed = BlueprintConfig.parse(toml: toml)
+        XCTAssertEqual(parsed.defaultTheme, .blueprintLight)
+        XCTAssertEqual(parsed.light.background, "#FAF8F5")
+        XCTAssertEqual(parsed.light.textPrimary, "#111827")
+        XCTAssertNil(parsed.light.border) // invalid hex ignored
+        XCTAssertEqual(parsed.light.accents[.cyan], "#0369A1")
+        XCTAssertEqual(parsed.dark.accents[.emerald], "#10B981")
+
+        // 3. Apply via ThemeRegistry and verify BlueprintPalette + SemanticColor pick up overrides
+        let prev = ThemeRegistry.shared.config
+        defer { ThemeRegistry.shared.apply(prev) }
+
+        let revBefore = ThemeRegistry.shared.revision
+        ThemeRegistry.shared.apply(parsed)
+        XCTAssertGreaterThan(ThemeRegistry.shared.revision, revBefore)
+
+        let lightPal = BlueprintPalette.palette(for: .blueprintLight)
+        XCTAssertEqual(lightPal.canvasBackground.hexString, "#FAF8F5")
+        XCTAssertEqual(lightPal.textPrimary.hexString, "#111827")
+        XCTAssertEqual(SemanticColor.cyan.accent(for: .blueprintLight).hexString, "#0369A1")
+        // Unspecified keys fall back cleanly
+        XCTAssertEqual(SemanticColor.violet.accent(for: .blueprintLight).hexString, "#6D28D9")
+
+        // 4. Verify example config in repo parses cleanly
+        let exampleURL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("config.example.toml")
+        if FileManager.default.fileExists(atPath: exampleURL.path) {
+            let ex = BlueprintConfig.loadIfPresent(from: exampleURL)
+            XCTAssertEqual(ex.defaultTheme, .blueprintDark)
+            XCTAssertEqual(ex.light.background, "#F7F9FC")
+            XCTAssertEqual(ex.dark.background, "#090D16")
+        }
+    }
 }

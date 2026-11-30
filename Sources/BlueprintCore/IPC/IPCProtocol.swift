@@ -25,6 +25,7 @@ public enum IPCCommand: String, Codable, Sendable {
     case saveFile
     case scanRepo
     case exportDocument
+    case setTheme
 }
 
 public struct IPCRequest: Codable, Sendable {
@@ -42,6 +43,7 @@ public struct IPCRequest: Codable, Sendable {
     public var detailLevel: RepoDetailLevel?
     public var fitView: Bool?
     public var background: Bool?
+    public var theme: ThemeMode?
     public var color: SemanticColor?
     public var sourceAgent: String?
 
@@ -59,6 +61,7 @@ public struct IPCRequest: Codable, Sendable {
         detailLevel: RepoDetailLevel? = nil,
         fitView: Bool? = nil,
         background: Bool? = nil,
+        theme: ThemeMode? = nil,
         color: SemanticColor? = nil,
         sourceAgent: String? = nil
     ) {
@@ -75,6 +78,7 @@ public struct IPCRequest: Codable, Sendable {
         self.detailLevel = detailLevel
         self.fitView = fitView
         self.background = background
+        self.theme = theme
         self.color = color
         self.sourceAgent = sourceAgent
     }

@@ -1,0 +1,76 @@
+# Blueprint Configuration Example (config.example.toml)
+#
+# Blueprint does NOT require a config file and will NOT create one automatically.
+# To customize your default theme or color schemes, deploy this file manually to:
+#
+#   ~/.config/blueprint/config.toml
+#
+# Or set an explicit path via environment variable:
+#   BLUEPRINT_CONFIG=/path/to/config.toml
+# (Also respects $XDG_CONFIG_HOME/blueprint/config.toml if set.)
+#
+# Any key you omit falls back cleanly to Blueprint's built-in defaults.
+# Changes to an existing config.toml hot-reload live in the running app!
+
+# Default theme on startup: "dark" or "light"
+theme = "dark"
+
+# ==============================================================================
+# Dark Blueprint Color Scheme (Technical Obsidian / Slate-Navy)
+# ==============================================================================
+[themes.dark]
+background       = "#090D16"
+grid_minor       = "#182338"
+grid_major       = "#233554"
+grid_origin      = "#38BDF8"
+surface          = "#0F172A"
+surface_elevated = "#162036"
+border           = "#26354E"
+text_primary     = "#E6EDF7"
+text_secondary   = "#94A3B8"
+text_muted       = "#64748B"
+edge_default     = "#64748B"
+selection_accent = "#38BDF8"
+agent_pulse      = "#22D3EE"
+guide_line       = "#F43F5E"
+
+[themes.dark.accents]
+cyan    = "#38BDF8"
+blue    = "#60A5FA"
+emerald = "#34D399"
+amber   = "#FBBF24"
+violet  = "#A78BFA"
+rose    = "#FB7185"
+orange  = "#FB923C"
+teal    = "#2DD4BF"
+slate   = "#94A3B8"
+
+# ==============================================================================
+# Light Blueprint Color Scheme (Crisp Architectural Drafting Vellum)
+# ==============================================================================
+[themes.light]
+background       = "#F7F9FC"
+grid_minor       = "#DCE5F0"
+grid_major       = "#C4D4E8"
+grid_origin      = "#0284C7"
+surface          = "#FFFFFF"
+surface_elevated = "#F1F5F9"
+border           = "#CBD5E1"
+text_primary     = "#0F172A"
+text_secondary   = "#334155"
+text_muted       = "#64748B"
+edge_default     = "#64748B"
+selection_accent = "#0284C7"
+agent_pulse      = "#0891B2"
+guide_line       = "#E11D48"
+
+[themes.light.accents]
+cyan    = "#0284C7"
+blue    = "#2563EB"
+emerald = "#047857"
+amber   = "#B45309"
+violet  = "#6D28D9"
+rose    = "#BE123C"
+orange  = "#C2410C"
+teal    = "#0F766E"
+slate   = "#475569"
