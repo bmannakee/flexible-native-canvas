@@ -22,13 +22,13 @@ A blazing-fast, native **Swift + Metal + AppKit/SwiftUI** macOS canvas designed 
 
 ---
 
-## Quick Install (macOS 15+ / Apple Silicon & Intel)
+## Quick Install (macOS 15+ Apple Silicon — No Xcode Required)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/bmannakee/flexible-native-canvas/main/install.sh | bash
 ```
 
-This builds a locally-signed Release `Blueprint.app` (installed to `/Applications` or `~/Applications`) and installs the `blueprint` CLI + MCP server onto your `PATH`.
+Downloads the prebuilt Release `Blueprint.app` (installed to `/Applications` or `~/Applications`) and the `blueprint` CLI + MCP server onto your `PATH`. Pass `BLUEPRINT_FROM_SOURCE=1` if you prefer to compile from source.
 
 ## Build from Source
 
