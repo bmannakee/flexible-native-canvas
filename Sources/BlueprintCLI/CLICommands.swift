@@ -237,14 +237,42 @@ enum CLICommands {
                 return 0
 
             case "open":
-                guard let path = rest.first else {
-                    fputs("Usage: blueprint open <file.canvas>\n", stderr)
-                    return 1
+                let filePath = rest.first.map { URL(fileURLWithPath: $0).standardizedFileURL.path }
+                if client.isServerReachable() {
+                    if let filePath {
+                        let resp = try client.send(IPCRequest(command: .openFile, filePath: filePath, sourceAgent: "CLI"))
+                        if resp.ok { print("Opened \(filePath) in Blueprint."); return 0 }
+                        fputs("Error: \(resp.error ?? "Open failed")\n", stderr)
+                        return 1
+                    }
+                    print("Blueprint is already running.")
+                    return 0
                 }
-                let abs = URL(fileURLWithPath: path).standardizedFileURL.path
-                let resp = try client.send(IPCRequest(command: .openFile, filePath: abs, sourceAgent: "CLI"))
-                if resp.ok { print("Opened \(abs) in Blueprint."); return 0 }
-                fputs("Error: \(resp.error ?? "Open failed")\n", stderr)
+
+                // Auto-launch installed Blueprint.app bundle
+                let candidateApps = [
+                    "/Applications/Blueprint.app",
+                    "\(FileManager.default.homeDirectoryForCurrentUser.path)/Applications/Blueprint.app",
+                    "\(FileManager.default.currentDirectoryPath)/dist/Blueprint.app"
+                ]
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+                if let appPath = candidateApps.first(where: { FileManager.default.fileExists(atPath: $0) }) {
+                    var launchArgs = [appPath]
+                    if let filePath { launchArgs.append(contentsOf: ["--args", filePath]) }
+                    proc.arguments = launchArgs
+                } else {
+                    var launchArgs = ["-a", "Blueprint"]
+                    if let filePath { launchArgs.append(contentsOf: ["--args", filePath]) }
+                    proc.arguments = launchArgs
+                }
+                try proc.run()
+                proc.waitUntilExit()
+                if proc.terminationStatus == 0 {
+                    print(filePath.map { "Launched Blueprint with \($0)." } ?? "Launched Blueprint.")
+                    return 0
+                }
+                fputs("Could not find Blueprint.app. Build or install it first.\n", stderr)
                 return 1
 
             default:

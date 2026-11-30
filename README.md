@@ -22,10 +22,18 @@ A blazing-fast, native **Swift + Metal + AppKit/SwiftUI** macOS canvas designed 
 
 ---
 
-## Build & Run
+## Quick Install (macOS 15+ / Apple Silicon & Intel)
 
 ```bash
-# Run tests (Core, Layout, Exporters, Live Unix Socket IPC, Metal GPU Shaders)
+curl -fsSL https://raw.githubusercontent.com/bmannakee/flexible-native-canvas/main/install.sh | bash
+```
+
+This builds a locally-signed Release `Blueprint.app` (installed to `/Applications` or `~/Applications`) and installs the `blueprint` CLI + MCP server onto your `PATH`.
+
+## Build from Source
+
+```bash
+# Run tests (Core, AST Extractor, Layout, Exporters, Live Unix Socket IPC, Metal GPU Shaders)
 swift test
 
 # Build Release macOS App Bundle (dist/Blueprint.app) + CLI/MCP binary (dist/blueprint)
@@ -52,7 +60,7 @@ Add `blueprint mcp` to your MCP client configuration (Antigravity, Claude Code, 
 {
   "mcpServers": {
     "blueprint-canvas": {
-      "command": "/Users/brianmannakee/dev/flexible-native-canvas/dist/blueprint",
+      "command": "blueprint",
       "args": ["mcp"]
     }
   }
