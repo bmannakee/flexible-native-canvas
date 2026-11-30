@@ -262,6 +262,7 @@ public struct CanvasNode: Codable, Sendable, Equatable, Identifiable {
     public var tags: [String]
     public var collapsed: Bool
     public var locked: Bool
+    public var pinned: Bool
     public var zIndex: Int
     public var metadata: [String: String]?
 
@@ -284,6 +285,7 @@ public struct CanvasNode: Codable, Sendable, Equatable, Identifiable {
         tags: [String] = [],
         collapsed: Bool = false,
         locked: Bool = false,
+        pinned: Bool = false,
         zIndex: Int = 0,
         metadata: [String: String]? = nil
     ) {
@@ -306,6 +308,7 @@ public struct CanvasNode: Codable, Sendable, Equatable, Identifiable {
         self.tags = tags
         self.collapsed = collapsed
         self.locked = locked
+        self.pinned = pinned
         self.zIndex = zIndex
         self.metadata = metadata
     }
@@ -354,7 +357,7 @@ public struct CanvasNode: Codable, Sendable, Equatable, Identifiable {
     // Custom Codable so both rich Blueprint JSON and standard JSON Canvas 1.0 nodes decode cleanly!
     enum CodingKeys: String, CodingKey {
         case id, type, kind, shape, title, subtitle, body, text, label, file, language
-        case x, y, width, height, color, customHex, codeRef, parentId, tags, collapsed, locked, zIndex, metadata
+        case x, y, width, height, color, customHex, codeRef, parentId, tags, collapsed, locked, pinned, pin, zIndex, metadata
     }
 
     public init(from decoder: Decoder) throws {
@@ -381,7 +384,8 @@ public struct CanvasNode: Codable, Sendable, Equatable, Identifiable {
         let jcText = try c.decodeIfPresent(String.self, forKey: .text)
         let jcLabel = try c.decodeIfPresent(String.self, forKey: .label)
 
-        if let t = try c.decodeIfPresent(String.self, forKey: .title) {
+        let explicitTitle = try c.decodeIfPresent(String.self, forKey: .title)
+        if let t = explicitTitle {
             self.title = t
         } else if let l = jcLabel {
             self.title = l
@@ -395,7 +399,8 @@ public struct CanvasNode: Codable, Sendable, Equatable, Identifiable {
         }
 
         self.subtitle = try c.decodeIfPresent(String.self, forKey: .subtitle)
-        self.body = try c.decodeIfPresent(String.self, forKey: .body) ?? (jcType == "text" ? jcText : nil)
+        // Only fall back to JSON Canvas `text` as body when decoding a pure JSON Canvas node (no Blueprint `title`)
+        self.body = try c.decodeIfPresent(String.self, forKey: .body) ?? (explicitTitle == nil && jcType == "text" ? jcText : nil)
         self.language = try c.decodeIfPresent(String.self, forKey: .language)
 
         self.x = try c.decodeIfPresent(Double.self, forKey: .x) ?? 0
@@ -429,6 +434,8 @@ public struct CanvasNode: Codable, Sendable, Equatable, Identifiable {
         self.tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
         self.collapsed = try c.decodeIfPresent(Bool.self, forKey: .collapsed) ?? false
         self.locked = try c.decodeIfPresent(Bool.self, forKey: .locked) ?? false
+        let decodedPin = try c.decodeIfPresent(Bool.self, forKey: .pinned) ?? (try c.decodeIfPresent(Bool.self, forKey: .pin)) ?? false
+        self.pinned = decodedPin
         self.zIndex = try c.decodeIfPresent(Int.self, forKey: .zIndex) ?? (decodedKind.isContainer ? -10 : 0)
         self.metadata = try c.decodeIfPresent([String: String].self, forKey: .metadata)
     }
@@ -471,6 +478,7 @@ public struct CanvasNode: Codable, Sendable, Equatable, Identifiable {
         if !tags.isEmpty { try c.encode(tags, forKey: .tags) }
         if collapsed { try c.encode(collapsed, forKey: .collapsed) }
         if locked { try c.encode(locked, forKey: .locked) }
+        if pinned { try c.encode(pinned, forKey: .pinned) }
         if zIndex != 0 { try c.encode(zIndex, forKey: .zIndex) }
         if let metadata, !metadata.isEmpty { try c.encode(metadata, forKey: .metadata) }
     }

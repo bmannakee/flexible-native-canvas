@@ -9,6 +9,7 @@ enum CLICommands {
         }
         let rest = Array(args.dropFirst())
         let client = IPCClient()
+        let canvasTarget = flagValue("--canvas", in: rest)
 
         do {
             switch cmd {
@@ -20,15 +21,48 @@ enum CLICommands {
                 MCPServer().run()
                 return 0
 
-            case "status":
+            case "status", "tabs":
                 let resp = try client.send(IPCRequest(command: .getStatus, sourceAgent: "CLI"))
                 guard resp.ok, let st = resp.status else {
                     fputs("Error: \(resp.error ?? "Not running")\n", stderr)
                     return 1
                 }
+                if cmd == "tabs", let tabs = st.tabs {
+                    let out = try JSONEncoder.pretty.encode(tabs)
+                    print(String(data: out, encoding: .utf8) ?? "[]")
+                    return 0
+                }
                 let out = try JSONEncoder.pretty.encode(st)
                 print(String(data: out, encoding: .utf8) ?? "{}")
                 return 0
+
+            case "new-tab":
+                let title = flagValue("--title", in: rest)
+                let bg = rest.contains("--background")
+                let resp = try client.send(IPCRequest(command: .newTab, title: title, background: bg, sourceAgent: "CLI"))
+                if resp.ok {
+                    print("Created tab \(resp.tabId ?? "").")
+                    return 0
+                }
+                fputs("Error: \(resp.error ?? "Failed to create tab")\n", stderr)
+                return 1
+
+            case "switch-tab":
+                guard let target = rest.first(where: { !$0.hasPrefix("-") }) ?? canvasTarget else {
+                    fputs("Usage: blueprint switch-tab <tabId|filePath|title>\n", stderr)
+                    return 1
+                }
+                let resp = try client.send(IPCRequest(command: .switchTab, canvas: target, sourceAgent: "CLI"))
+                if resp.ok { print("Switched to tab \(resp.tabId ?? target)."); return 0 }
+                fputs("Error: \(resp.error ?? "Switch failed")\n", stderr)
+                return 1
+
+            case "close-tab":
+                let target = rest.first(where: { !$0.hasPrefix("-") }) ?? canvasTarget
+                let resp = try client.send(IPCRequest(command: .closeTab, canvas: target, sourceAgent: "CLI"))
+                if resp.ok { print("Closed tab \(resp.tabId ?? "")."); return 0 }
+                fputs("Error: \(resp.error ?? "Close failed")\n", stderr)
+                return 1
 
             case "get":
                 let file = flagValue("--file", in: rest)
@@ -36,13 +70,24 @@ enum CLICommands {
                 if let file {
                     doc = try CanvasDocument.load(from: URL(fileURLWithPath: file))
                 } else {
-                    let resp = try client.send(IPCRequest(command: .getDocument, sourceAgent: "CLI"))
+                    let resp = try client.send(IPCRequest(command: .getDocument, canvas: canvasTarget, sourceAgent: "CLI"))
                     guard let d = resp.document else { throw IPCClientError.invalidResponse(resp.error ?? "No document") }
                     doc = d
                 }
                 let data = try doc.encodePretty()
                 print(String(data: data, encoding: .utf8) ?? "{}")
                 return 0
+
+            case "save":
+                let pathArg = rest.first(where: { !$0.hasPrefix("-") }) ?? flagValue("--file", in: rest)
+                let absPath = pathArg.map { URL(fileURLWithPath: $0).standardizedFileURL.path }
+                let resp = try client.send(IPCRequest(command: .saveFile, canvas: canvasTarget, filePath: absPath, sourceAgent: "CLI"))
+                if resp.ok {
+                    print("Saved \(absPath ?? resp.status?.filePath ?? "active canvas").")
+                    return 0
+                }
+                fputs("Error: \(resp.error ?? "Save failed")\n", stderr)
+                return 1
 
             case "add-node":
                 let id = flagValue("--id", in: rest) ?? "n-\(UUID().uuidString.prefix(6).lowercased())"
@@ -56,6 +101,7 @@ enum CLICommands {
                 let codeLine = flagValue("--line", in: rest).flatMap(Int.init)
                 let x = flagValue("--x", in: rest).flatMap(Double.init)
                 let y = flagValue("--y", in: rest).flatMap(Double.init)
+                let pinned = rest.contains("--pin") || rest.contains("--pinned")
                 let file = flagValue("--file", in: rest)
 
                 let patch = NodePatch(
@@ -68,21 +114,25 @@ enum CLICommands {
                     y: y,
                     color: color,
                     codeRef: codePath.map { CodeReference(path: $0, line: codeLine) },
-                    parentId: parentId
+                    parentId: parentId,
+                    pinned: pinned ? true : nil
                 )
                 return try applyMutation(
                     BatchMutation(upsertNodes: [patch], sourceAgent: "CLI"),
+                    canvas: canvasTarget,
                     file: file,
                     client: client
                 )
 
             case "add-edge":
                 guard let from = flagValue("--from", in: rest), let to = flagValue("--to", in: rest) else {
-                    fputs("Usage: blueprint add-edge --from <nodeId> --to <nodeId> [--label <text>] [--routing orthogonal|bezier|straight] [--animated]\n", stderr)
+                    fputs("Usage: blueprint add-edge --from <nodeId> --to <nodeId> [--label <text>] [--from-side right] [--routing orthogonal|bezier|straight] [--animated]\n", stderr)
                     return 1
                 }
                 let id = flagValue("--id", in: rest) ?? "e-\(UUID().uuidString.prefix(6).lowercased())"
                 let label = flagValue("--label", in: rest)
+                let fromSide = flagValue("--from-side", in: rest).flatMap(PortSide.init(rawValue:)) ?? .auto
+                let toSide = flagValue("--to-side", in: rest).flatMap(PortSide.init(rawValue:)) ?? .auto
                 let routing = flagValue("--routing", in: rest).flatMap(EdgeRouting.init(rawValue:)) ?? .orthogonal
                 let style = flagValue("--style", in: rest).flatMap(EdgeLineStyle.init(rawValue:)) ?? .solid
                 let color = flagValue("--color", in: rest).flatMap(SemanticColor.init(rawValue:))
@@ -93,6 +143,8 @@ enum CLICommands {
                     id: id,
                     fromNode: from,
                     toNode: to,
+                    fromSide: fromSide,
+                    toSide: toSide,
                     label: label,
                     color: color,
                     routing: routing,
@@ -101,6 +153,7 @@ enum CLICommands {
                 )
                 return try applyMutation(
                     BatchMutation(upsertEdges: [patch], sourceAgent: "CLI"),
+                    canvas: canvasTarget,
                     file: file,
                     client: client
                 )
@@ -114,12 +167,13 @@ enum CLICommands {
                 }
                 var batch = try JSONDecoder().decode(BatchMutation.self, from: jsonData)
                 if batch.sourceAgent == nil { batch.sourceAgent = "CLI Batch" }
-                return try applyMutation(batch, file: flagValue("--file", in: rest), client: client)
+                return try applyMutation(batch, canvas: canvasTarget, file: flagValue("--file", in: rest), client: client)
 
             case "layout":
                 let algo = flagValue("--algorithm", in: rest).flatMap(LayoutAlgorithm.init(rawValue:)) ?? .hierarchical
                 let dir = flagValue("--direction", in: rest).flatMap(LayoutDirection.init(rawValue:)) ?? .topToBottom
-                let opts = LayoutOptions(algorithm: algo, direction: dir)
+                let exclude = flagValue("--exclude", in: rest)?.split(separator: ",").map(String.init)
+                let opts = LayoutOptions(algorithm: algo, direction: dir, excludeNodeIds: exclude)
                 if let file = flagValue("--file", in: rest) {
                     let url = URL(fileURLWithPath: file)
                     var doc = try CanvasDocument.load(from: url)
@@ -128,15 +182,16 @@ enum CLICommands {
                     print("Applied \(algo.rawValue) (\(dir.rawValue)) layout to \(file)")
                     return 0
                 }
-                let resp = try client.send(IPCRequest(command: .autoLayout, layout: opts, sourceAgent: "CLI"))
+                let resp = try client.send(IPCRequest(command: .autoLayout, canvas: canvasTarget, layout: opts, sourceAgent: "CLI"))
                 if resp.ok { print("Applied \(algo.rawValue) (\(dir.rawValue)) layout live."); return 0 }
                 fputs("Error: \(resp.error ?? "Layout failed")\n", stderr)
                 return 1
 
             case "focus":
-                let ids = rest.filter { !$0.hasPrefix("-") }
+                let ids = positionalArgs(in: rest)
                 let resp = try client.send(IPCRequest(
                     command: .focusNodes,
+                    canvas: canvasTarget,
                     nodeIds: ids.isEmpty ? nil : ids,
                     fitView: ids.isEmpty,
                     sourceAgent: "CLI"
@@ -146,14 +201,14 @@ enum CLICommands {
                 return 1
 
             case "highlight":
-                let ids = rest.filter { !$0.hasPrefix("-") }
-                let resp = try client.send(IPCRequest(command: .highlight, nodeIds: ids, sourceAgent: "CLI"))
+                let ids = positionalArgs(in: rest)
+                let resp = try client.send(IPCRequest(command: .highlight, canvas: canvasTarget, nodeIds: ids, sourceAgent: "CLI"))
                 if resp.ok { print("Highlighted \(ids.count) node(s)."); return 0 }
                 fputs("Error: \(resp.error ?? "Highlight failed")\n", stderr)
                 return 1
 
             case "scan-repo":
-                let repoPath = rest.first(where: { !$0.hasPrefix("-") }) ?? FileManager.default.currentDirectoryPath
+                let repoPath = positionalArgs(in: rest).first ?? FileManager.default.currentDirectoryPath
                 let absRepo = URL(fileURLWithPath: repoPath).standardizedFileURL
                 let outFile = flagValue("--out", in: rest)
                 let detail = flagValue("--detail", in: rest).flatMap(RepoDetailLevel.init(rawValue:)) ?? .files
@@ -171,7 +226,7 @@ enum CLICommands {
                 }
 
                 if client.isServerReachable() {
-                    let resp = try client.send(IPCRequest(command: .scanRepo, filePath: absRepo.path, detailLevel: detail, sourceAgent: "CLI"))
+                    let resp = try client.send(IPCRequest(command: .scanRepo, canvas: canvasTarget, filePath: absRepo.path, detailLevel: detail, sourceAgent: "CLI"))
                     if resp.ok, let st = resp.status {
                         print("Streamed \(absRepo.lastPathComponent) (\(detail.rawValue)) live into Blueprint: \(st.nodeCount) nodes, \(st.edgeCount) edges.")
                         return 0
@@ -182,7 +237,7 @@ enum CLICommands {
                 return 0
 
             case "inspect-ast":
-                guard let filePath = rest.first(where: { !$0.hasPrefix("-") }) else {
+                guard let filePath = positionalArgs(in: rest).first else {
                     fputs("Usage: blueprint inspect-ast <source-file>\n", stderr)
                     return 1
                 }
@@ -197,8 +252,8 @@ enum CLICommands {
                 return 0
 
             case "export":
-                guard let format = rest.first(where: { !$0.hasPrefix("-") })?.lowercased() else {
-                    fputs("Usage: blueprint export <svg|png|mermaid|jsoncanvas> [--out <path>] [--file <in.canvas>]\n", stderr)
+                guard let format = positionalArgs(in: rest).first?.lowercased() else {
+                    fputs("Usage: blueprint export <svg|png|mermaid|jsoncanvas> [--out <path>] [--canvas <tab>] [--file <in.canvas>]\n", stderr)
                     return 1
                 }
                 let outPath = flagValue("--out", in: rest)
@@ -207,7 +262,7 @@ enum CLICommands {
                 if let inFile {
                     doc = try CanvasDocument.load(from: URL(fileURLWithPath: inFile))
                 } else {
-                    let resp = try client.send(IPCRequest(command: .getDocument, sourceAgent: "CLI"))
+                    let resp = try client.send(IPCRequest(command: .getDocument, canvas: canvasTarget, sourceAgent: "CLI"))
                     guard let d = resp.document else { throw IPCClientError.invalidResponse(resp.error ?? "No active document") }
                     doc = d
                 }
@@ -237,11 +292,12 @@ enum CLICommands {
                 return 0
 
             case "open":
-                let filePath = rest.first.map { URL(fileURLWithPath: $0).standardizedFileURL.path }
+                let filePath = positionalArgs(in: rest).first.map { URL(fileURLWithPath: $0).standardizedFileURL.path }
+                let bg = rest.contains("--background")
                 if client.isServerReachable() {
                     if let filePath {
-                        let resp = try client.send(IPCRequest(command: .openFile, filePath: filePath, sourceAgent: "CLI"))
-                        if resp.ok { print("Opened \(filePath) in Blueprint."); return 0 }
+                        let resp = try client.send(IPCRequest(command: .openFile, filePath: filePath, background: bg, sourceAgent: "CLI"))
+                        if resp.ok { print("Opened \(filePath) in tab \(resp.tabId ?? "")."); return 0 }
                         fputs("Error: \(resp.error ?? "Open failed")\n", stderr)
                         return 1
                     }
@@ -249,7 +305,6 @@ enum CLICommands {
                     return 0
                 }
 
-                // Auto-launch installed Blueprint.app bundle
                 let candidateApps = [
                     "/Applications/Blueprint.app",
                     "\(FileManager.default.homeDirectoryForCurrentUser.path)/Applications/Blueprint.app",
@@ -286,7 +341,7 @@ enum CLICommands {
         }
     }
 
-    private static func applyMutation(_ batch: BatchMutation, file: String?, client: IPCClient) throws -> Int32 {
+    private static func applyMutation(_ batch: BatchMutation, canvas: String?, file: String?, client: IPCClient) throws -> Int32 {
         if let file {
             let url = URL(fileURLWithPath: file)
             let doc = (try? CanvasDocument.load(from: url)) ?? CanvasDocument()
@@ -296,7 +351,7 @@ enum CLICommands {
             print("Updated \(file): \(res.nodeCount) nodes, \(res.edgeCount) edges.")
             return 0
         }
-        let resp = try client.send(IPCRequest(command: .applyBatch, batch: batch, sourceAgent: batch.sourceAgent))
+        let resp = try client.send(IPCRequest(command: .applyBatch, canvas: canvas, batch: batch, sourceAgent: batch.sourceAgent))
         guard resp.ok, let res = resp.mutation else {
             fputs("Error: \(resp.error ?? "Mutation failed")\n", stderr)
             return 1
@@ -306,9 +361,35 @@ enum CLICommands {
         return 0
     }
 
+    private static let valueFlags: Set<String> = [
+        "--canvas", "--file", "--id", "--title", "--kind", "--subtitle", "--body", "--color",
+        "--parent", "--code-ref", "--line", "--x", "--y", "--from", "--to", "--from-side",
+        "--to-side", "--label", "--routing", "--style", "--patch", "--algorithm", "--direction",
+        "--exclude", "--out", "--detail", "--lang"
+    ]
+
     private static func flagValue(_ name: String, in args: [String]) -> String? {
         guard let idx = args.firstIndex(of: name), idx + 1 < args.count else { return nil }
         return args[idx + 1]
+    }
+
+    private static func positionalArgs(in args: [String]) -> [String] {
+        var result: [String] = []
+        var i = 0
+        while i < args.count {
+            let a = args[i]
+            if valueFlags.contains(a) {
+                i += 2
+                continue
+            }
+            if a.hasPrefix("-") {
+                i += 1
+                continue
+            }
+            result.append(a)
+            i += 1
+        }
+        return result
     }
 
     private static func printUsage() {
@@ -317,18 +398,23 @@ enum CLICommands {
 
         USAGE:
           blueprint mcp                          Start MCP JSON-RPC 2.0 stdio server for coding agents
-          blueprint status                       Inspect live Blueprint.app connection & active canvas
-          blueprint get [--file <path>]          Dump active canvas JSON
-          blueprint open <file.canvas>           Open file in running Blueprint app
-          blueprint add-node --title <t> [--id <id>] [--kind service|module|file|symbol|codeSnippet|database|api|state|decision|note] [--color cyan|emerald|amber|violet|rose|blue] [--parent <modId>] [--code-ref <path>] [--line <n>]
-          blueprint add-edge --from <id> --to <id> [--label <text>] [--routing orthogonal|bezier|straight] [--animated]
-          blueprint batch [--patch <file.json>]  Apply atomic BatchMutation JSON (from file or stdin)
-          blueprint layout [--algorithm hierarchical|stateMachine|grid|force] [--direction tb|lr]
-          blueprint focus [nodeId ...]           Smoothly pan/zoom live canvas to nodes (or fit all)
-          blueprint highlight [nodeId ...]       Spotlight nodes with cyan pulse (empty clears)
-          blueprint scan-repo [dir] [--detail files|symbols] [--out f]  Scan repo with deep AST extraction
-          blueprint inspect-ast <file>           Extract AST symbols, methods, conformances & refs as JSON
-          blueprint export <svg|png|mermaid|jsoncanvas> [--out <path>] [--file <in.canvas>]
+          blueprint status                       Inspect live Blueprint.app connection & all open tabs
+          blueprint tabs                         List all open canvas tabs as JSON
+          blueprint new-tab [--title <t>] [--background]
+          blueprint switch-tab <tabId|path|title>
+          blueprint close-tab [tabId|path|title]
+          blueprint open [file.canvas] [--background]   Open file in a new tab (or focus existing tab)
+          blueprint save [file.canvas] [--canvas <tab>] Save active or named canvas tab to disk
+          blueprint get [--canvas <tab>] [--file <path>]
+          blueprint add-node --title <t> [--id <id>] [--kind ...] [--pin] [--canvas <tab>]
+          blueprint add-edge --from <id> --to <id> [--label <text>] [--from-side right] [--animated] [--canvas <tab>]
+          blueprint batch [--patch <file.json>] [--canvas <tab>]
+          blueprint layout [--algorithm hierarchical|ladder|stateMachine|grid|force] [--direction tb|lr] [--exclude id1,id2] [--canvas <tab>]
+          blueprint focus [nodeId ...] [--canvas <tab>]
+          blueprint highlight [nodeId ...] [--canvas <tab>]
+          blueprint scan-repo [dir] [--detail files|symbols] [--out f]
+          blueprint inspect-ast <file>
+          blueprint export <svg|png|mermaid|jsoncanvas> [--out <path>] [--canvas <tab>] [--file <in.canvas>]
         """)
     }
 }

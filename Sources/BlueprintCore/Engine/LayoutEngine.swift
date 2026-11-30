@@ -1,13 +1,28 @@
 import Foundation
 
 public enum LayoutEngine {
-    /// Applies auto-layout to a CanvasDocument in place, respecting module/frame containers.
+    /// Applies auto-layout to a CanvasDocument in place, respecting:
+    /// - module/frame containers,
+    /// - per-node `pinned` (`pin: true`) and `options.excludeNodeIds` freezes,
+    /// - declaration-order cycle breaking (loop-back edges never flip chains upside down),
+    /// - diamond branch direction semantics,
+    /// - dedicated `ladder` algorithm for vertical decision chains with right-hand branch results & left-hand side inputs.
     public static func apply(to document: inout CanvasDocument, options: LayoutOptions = LayoutOptions()) {
         guard !document.nodes.isEmpty else { return }
 
+        // Snapshot frozen (pinned or explicitly excluded) nodes so they stay strictly put
+        let excludedSet = Set(options.excludeNodeIds ?? [])
+        var frozenOrigins: [String: Point2D] = [:]
+        for n in document.nodes where n.pinned || excludedSet.contains(n.id) {
+            frozenOrigins[n.id] = Point2D(x: n.x, y: n.y)
+        }
+
         let targetSet: Set<String>?
         if let ids = options.nodeIds, !ids.isEmpty {
-            targetSet = Set(ids)
+            targetSet = Set(ids).subtracting(frozenOrigins.keys)
+        } else if !frozenOrigins.isEmpty {
+            let movable = document.nodes.map(\.id).filter { frozenOrigins[$0] == nil }
+            targetSet = Set(movable)
         } else {
             targetSet = nil
         }
@@ -15,6 +30,8 @@ public enum LayoutEngine {
         switch options.algorithm {
         case .hierarchical:
             applyCompoundHierarchical(to: &document, options: options, targetSet: targetSet, statePriority: false)
+        case .ladder:
+            applyLadderLayout(to: &document, options: options, targetSet: targetSet)
         case .stateMachine:
             var stateOpts = options
             stateOpts.direction = options.direction
@@ -24,6 +41,198 @@ public enum LayoutEngine {
         case .force:
             applyForceLayout(to: &document, options: options, targetSet: targetSet)
         }
+
+        // Restore any frozen nodes in case a parent container translation moved them
+        if !frozenOrigins.isEmpty {
+            for i in document.nodes.indices {
+                if let orig = frozenOrigins[document.nodes[i].id] {
+                    document.nodes[i].x = orig.x
+                    document.nodes[i].y = orig.y
+                }
+            }
+        }
+    }
+
+    // MARK: - Ladder Layout (Decision Chain Column + Right Branches + Left Side-Inputs)
+
+    private static func applyLadderLayout(
+        to document: inout CanvasDocument,
+        options: LayoutOptions,
+        targetSet: Set<String>?
+    ) {
+        var nodeIndex: [String: Int] = [:]
+        var declOrder: [String: Int] = [:]
+        for (i, n) in document.nodes.enumerated() {
+            nodeIndex[n.id] = i
+            declOrder[n.id] = i
+        }
+
+        let movableIds = document.nodes
+            .filter { !$0.kind.isContainer && (targetSet == nil || targetSet!.contains($0.id)) }
+            .map(\.id)
+        guard !movableIds.isEmpty else { return }
+        let movableSet = Set(movableIds)
+
+        var outEdges: [String: [CanvasEdge]] = [:]
+        var inEdges: [String: [CanvasEdge]] = [:]
+        for e in document.edges where movableSet.contains(e.fromNode) && movableSet.contains(e.toNode) && e.fromNode != e.toNode {
+            outEdges[e.fromNode, default: []].append(e)
+            inEdges[e.toNode, default: []].append(e)
+        }
+
+        // 1. Identify side-input nodes (e.g., dashed config/context nodes with 0 in-degree feeding a mid-chain node)
+        var sideInputsByTarget: [String: [String]] = [:]
+        var sideInputSet = Set<String>()
+        for id in movableIds {
+            let ins = inEdges[id] ?? []
+            let outs = outEdges[id] ?? []
+            if ins.isEmpty && !outs.isEmpty {
+                let allDashed = outs.allSatisfy { $0.lineStyle == .dashed || $0.fromSide == .right }
+                if allDashed, let firstTarget = outs.first?.toNode {
+                    sideInputsByTarget[firstTarget, default: []].append(id)
+                    sideInputSet.insert(id)
+                }
+            }
+        }
+
+        // 2. Pick primary entry node (initialState first, else first-declared source not in sideInputSet)
+        let candidateStarts = movableIds.filter { !sideInputSet.contains($0) }
+        let entryId = candidateStarts.first { nodeIndex[$0].map { document.nodes[$0].kind == .initialState } == true }
+            ?? candidateStarts.first { id in
+                let forwardIns = (inEdges[id] ?? []).filter { e in
+                    !sideInputSet.contains(e.fromNode) && (declOrder[e.fromNode] ?? 0) < (declOrder[id] ?? 0)
+                }
+                return forwardIns.isEmpty
+            }
+            ?? candidateStarts.first
+            ?? movableIds[0]
+
+        // 3. Walk the primary vertical spine (keeping decisions in a straight vertical column)
+        var spine: [String] = []
+        var visited = Set<String>(sideInputSet)
+        var rightBranchesBySpine: [String: [String]] = [:]
+
+        var curr: String? = entryId
+        while let u = curr, !visited.contains(u) {
+            spine.append(u)
+            visited.insert(u)
+
+            let outs = (outEdges[u] ?? []).filter { !visited.contains($0.toNode) }
+            if outs.isEmpty { break }
+
+            let isDecision = nodeIndex[u].map { document.nodes[$0].kind == .decision } == true
+            var spineEdge: CanvasEdge? = nil
+            var branchEdges: [CanvasEdge] = []
+
+            if outs.count == 1 {
+                let only = outs[0]
+                if only.fromSide == .right {
+                    branchEdges.append(only)
+                } else {
+                    spineEdge = only
+                }
+            } else {
+                // Separate explicit side/yes branches from the downward continuation
+                let sortedOuts = outs.sorted { a, b in
+                    let sa = isSideBranchEdge(a, fromDecision: isDecision) ? 1 : 0
+                    let sb = isSideBranchEdge(b, fromDecision: isDecision) ? 1 : 0
+                    if sa != sb { return sa < sb }
+                    return (declOrder[a.toNode] ?? 0) < (declOrder[b.toNode] ?? 0)
+                }
+                spineEdge = sortedOuts.first
+                branchEdges = Array(sortedOuts.dropFirst())
+            }
+
+            for bEdge in branchEdges {
+                if !visited.contains(bEdge.toNode) {
+                    rightBranchesBySpine[u, default: []].append(bEdge.toNode)
+                }
+            }
+            curr = spineEdge?.toNode
+        }
+
+        let spineSet = Set(spine)
+        let spineCenterX = 0.0
+        let maxSpineWidth = spine.compactMap { nodeIndex[$0].map { document.nodes[$0].width } }.max() ?? 240.0
+        let colGap = max(84.0, options.nodeSpacing * 2.0)
+        let rowGap = max(68.0, options.rankSpacing * 0.82)
+
+        // 4. Position main spine vertically centered on X = 0
+        var cursorY = 0.0
+        var spineMidY: [String: Double] = [:]
+
+        for id in spine {
+            guard let idx = nodeIndex[id] else { continue }
+            let w = document.nodes[idx].width
+            let h = document.nodes[idx].height
+            document.nodes[idx].x = snap(spineCenterX - w * 0.5, grid: options.snapToGrid)
+            document.nodes[idx].y = snap(cursorY, grid: options.snapToGrid)
+            spineMidY[id] = document.nodes[idx].y + h * 0.5
+
+            // Place any left-hand side-input nodes cleanly beside this spine node
+            if let sideIns = sideInputsByTarget[id] {
+                var leftCursorX = spineCenterX - maxSpineWidth * 0.5 - colGap
+                for sId in sideIns {
+                    guard let sIdx = nodeIndex[sId] else { continue }
+                    let sw = document.nodes[sIdx].width
+                    let sh = document.nodes[sIdx].height
+                    document.nodes[sIdx].x = snap(leftCursorX - sw, grid: options.snapToGrid)
+                    document.nodes[sIdx].y = snap((spineMidY[id] ?? cursorY) - sh * 0.5, grid: options.snapToGrid)
+                    leftCursorX -= (sw + options.nodeSpacing)
+                }
+            }
+
+            // Place right-hand branch results aligned with this spine node (and chain non-spine follow-ups rightward)
+            var rowExtraBottom = document.nodes[idx].y + h
+            if let branches = rightBranchesBySpine[id] {
+                var branchY = document.nodes[idx].y
+                for bId in branches where !visited.contains(bId) {
+                    var rightCursorX = spineCenterX + maxSpineWidth * 0.5 + colGap
+                    var chainNode: String? = bId
+                    while let cId = chainNode, !visited.contains(cId), !spineSet.contains(cId) {
+                        visited.insert(cId)
+                        guard let cIdx = nodeIndex[cId] else { break }
+                        let cw = document.nodes[cIdx].width
+                        let ch = document.nodes[cIdx].height
+                        document.nodes[cIdx].x = snap(rightCursorX, grid: options.snapToGrid)
+                        document.nodes[cIdx].y = snap(branchY + (h - ch) * 0.5, grid: options.snapToGrid)
+                        rowExtraBottom = max(rowExtraBottom, document.nodes[cIdx].y + ch)
+                        rightCursorX += cw + colGap * 0.85
+                        // Continue rightward only along non-spine descendants
+                        chainNode = (outEdges[cId] ?? [])
+                            .map(\.toNode)
+                            .first(where: { !visited.contains($0) && !spineSet.contains($0) })
+                    }
+                    branchY = rowExtraBottom + options.nodeSpacing * 0.75
+                }
+            }
+
+            cursorY = max(cursorY + h, rowExtraBottom) + rowGap
+        }
+
+        // 5. Place any remaining disconnected/unvisited nodes cleanly in a bottom strip
+        let remaining = movableIds.filter { !visited.contains($0) }
+        if !remaining.isEmpty {
+            var remX = spineCenterX - maxSpineWidth * 0.5
+            for id in remaining {
+                guard let idx = nodeIndex[id] else { continue }
+                document.nodes[idx].x = snap(remX, grid: options.snapToGrid)
+                document.nodes[idx].y = snap(cursorY, grid: options.snapToGrid)
+                remX += document.nodes[idx].width + options.nodeSpacing
+            }
+        }
+    }
+
+    private static func isSideBranchEdge(_ edge: CanvasEdge, fromDecision: Bool) -> Bool {
+        if edge.fromSide == .right || edge.fromSide == .left { return true }
+        guard fromDecision, let raw = edge.label?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else {
+            return false
+        }
+        let sideKeywords = ["yes", "true", "match", "hit", "skip", "exit", "abort", "return", "emit", "reject", "drop", "early", "pass", "ok", "0"]
+        if sideKeywords.contains(where: { raw == $0 || raw.hasPrefix($0 + " ") }) {
+            return true
+        }
+        return false
     }
 
     // MARK: - Compound Hierarchical (Sugiyama-style) Layout
@@ -35,11 +244,12 @@ public enum LayoutEngine {
         statePriority: Bool
     ) {
         var nodeIndex: [String: Int] = [:]
+        var declOrder: [String: Int] = [:]
         for (i, n) in document.nodes.enumerated() {
             nodeIndex[n.id] = i
+            declOrder[n.id] = i
         }
 
-        // Group children by parentId (only for existing parent containers)
         var childrenByParent: [String: [String]] = [:]
         var topLevelIds: [String] = []
 
@@ -60,7 +270,6 @@ public enum LayoutEngine {
             .filter { $0.kind.isContainer && (childrenByParent[$0.id]?.isEmpty == false) }
             .map(\.id)
 
-        // Sort containers deepest-first by ancestor depth
         let sortedContainers = containerIds.sorted { a, b in
             depthOf(a, nodes: document.nodes, index: nodeIndex) > depthOf(b, nodes: document.nodes, index: nodeIndex)
         }
@@ -72,10 +281,8 @@ public enum LayoutEngine {
             else { continue }
 
             let childSet = Set(childIds)
-            // Edges internal to this container
-            let internalEdges = document.edges.compactMap { e -> (String, String)? in
-                guard childSet.contains(e.fromNode), childSet.contains(e.toNode), e.fromNode != e.toNode else { return nil }
-                return (e.fromNode, e.toNode)
+            let internalEdges = document.edges.filter { e in
+                childSet.contains(e.fromNode) && childSet.contains(e.toNode) && e.fromNode != e.toNode
             }
 
             var childOpts = options
@@ -87,11 +294,11 @@ public enum LayoutEngine {
                 edges: internalEdges,
                 nodes: document.nodes,
                 nodeIndex: nodeIndex,
+                declOrder: declOrder,
                 options: childOpts,
                 statePriority: statePriority
             )
 
-            // Compute tight local bounding box of children
             var minX = Double.greatestFiniteMagnitude
             var minY = Double.greatestFiniteMagnitude
             var maxX = -Double.greatestFiniteMagnitude
@@ -111,7 +318,6 @@ public enum LayoutEngine {
             let contentW = max(180, maxX - minX)
             let contentH = max(80, maxY - minY)
 
-            // Store child offsets relative to container origin (0,0) temporarily
             let originX = document.nodes[cIdx].x
             let originY = document.nodes[cIdx].y
             document.nodes[cIdx].width = snap(contentW + pad * 2, grid: options.snapToGrid)
@@ -152,13 +358,16 @@ public enum LayoutEngine {
             }
         }
 
-        var liftedEdges: [(String, String)] = []
+        var liftedEdges: [CanvasEdge] = []
         var seenPairs = Set<String>()
         for e in document.edges {
             guard let a = topAncestor[e.fromNode], let b = topAncestor[e.toNode], a != b else { continue }
             let key = "\(a)->\(b)"
             if seenPairs.insert(key).inserted {
-                liftedEdges.append((a, b))
+                var lifted = e
+                lifted.fromNode = a
+                lifted.toNode = b
+                liftedEdges.append(lifted)
             }
         }
 
@@ -167,11 +376,11 @@ public enum LayoutEngine {
             edges: liftedEdges,
             nodes: document.nodes,
             nodeIndex: nodeIndex,
+            declOrder: declOrder,
             options: options,
             statePriority: statePriority
         )
 
-        // Translate each top-level node and all of its descendants to the computed position
         for tid in topLevelIds {
             guard let pos = topPositions[tid], let idx = nodeIndex[tid] else { continue }
             let dx = pos.x - document.nodes[idx].x
@@ -217,19 +426,20 @@ public enum LayoutEngine {
         var curr = id
         var seen = Set<String>()
         while let i = index[curr], let pid = nodes[i].parentId, !seen.contains(pid) {
-            seen.insert(curr)
+            seen.insert(pid)
             curr = pid
             depth += 1
         }
         return depth
     }
 
-    /// Core Sugiyama-style DAG layout: cycle breaking -> layer assignment -> barycenter ordering -> coordinates.
+    /// Core Sugiyama-style DAG layout with declaration-order cycle breaking and branch-side ordering.
     private static func sugiyamaPositions(
         nodeIds: [String],
-        edges: [(String, String)],
+        edges: [CanvasEdge],
         nodes: [CanvasNode],
         nodeIndex: [String: Int],
+        declOrder: [String: Int],
         options: LayoutOptions,
         statePriority: Bool
     ) -> [String: Point2D] {
@@ -238,33 +448,57 @@ public enum LayoutEngine {
             return [only: Point2D(x: 0, y: 0)]
         }
 
+        // Preserve author declaration order (with initialState first, finalState last)
         let orderedIds = nodeIds.sorted { a, b in
             let na = nodeIndex[a].map { nodes[$0] }
             let nb = nodeIndex[b].map { nodes[$0] }
-            if statePriority {
-                let pa = stateOrderPriority(na?.kind)
-                let pb = stateOrderPriority(nb?.kind)
-                if pa != pb { return pa < pb }
-            }
-            return (na?.title ?? a) < (nb?.title ?? b)
+            let pa = stateOrderPriority(na?.kind)
+            let pb = stateOrderPriority(nb?.kind)
+            if pa != pb { return pa < pb }
+            return (declOrder[a] ?? 0) < (declOrder[b] ?? 0)
         }
 
-        // 1. Cycle breaking via DFS
-        var rawAdj: [String: [String]] = [:]
-        for (u, v) in edges {
-            rawAdj[u, default: []].append(v)
+        // 1. Cycle breaking via DFS starting from true forward roots (in declaration order so loops never invert chains!)
+        var rawAdj: [String: [CanvasEdge]] = [:]
+        var forwardInDeg: [String: Int] = [:]
+        var totalInDeg: [String: Int] = [:]
+        for e in edges {
+            rawAdj[e.fromNode, default: []].append(e)
+            totalInDeg[e.toNode, default: 0] += 1
+            // Don't let dashed side/back edges or later->earlier loop edges disqualify a root
+            if e.lineStyle != .dashed && (declOrder[e.fromNode] ?? 0) < (declOrder[e.toNode] ?? 0) {
+                forwardInDeg[e.toNode, default: 0] += 1
+            }
         }
 
         var dagAdj: [String: [String]] = [:]
         var dagParents: [String: [String]] = [:]
         var state: [String: Int] = [:] // 0=unvisited, 1=visiting, 2=done
 
+        // Track explicit side-exit preference for barycenter tie-breaking (e.g. fromSide == .right -> push right!)
+        var sidePreference: [String: Double] = [:]
+        for e in edges {
+            if e.fromSide == .right { sidePreference[e.toNode] = 1.0 }
+            else if e.fromSide == .left { sidePreference[e.toNode] = -1.0 }
+            else if let idx = nodeIndex[e.fromNode], nodes[idx].kind == .decision, isSideBranchEdge(e, fromDecision: true) {
+                sidePreference[e.toNode] = 0.6
+            }
+        }
+
         func dfs(_ u: String) {
             state[u] = 1
-            for v in rawAdj[u] ?? [] {
+            let sortedOuts = (rawAdj[u] ?? []).sorted { a, b in
+                // Visit forward edges before backward loop edges
+                let aBack = (declOrder[a.toNode] ?? 0) < (declOrder[u] ?? 0) ? 1 : 0
+                let bBack = (declOrder[b.toNode] ?? 0) < (declOrder[u] ?? 0) ? 1 : 0
+                if aBack != bBack { return aBack < bBack }
+                return (declOrder[a.toNode] ?? 0) < (declOrder[b.toNode] ?? 0)
+            }
+            for edge in sortedOuts {
+                let v = edge.toNode
                 let st = state[v] ?? 0
                 if st == 1 {
-                    // Back-edge: skip in DAG layering so cycles break cleanly
+                    // Back-edge: skip in DAG layering so loop-backs never flip the graph!
                     continue
                 }
                 dagAdj[u, default: []].append(v)
@@ -276,19 +510,17 @@ public enum LayoutEngine {
             state[u] = 2
         }
 
-        // Start DFS from sources (in-degree 0 or initialState) first
-        var inDeg: [String: Int] = [:]
-        for (_, v) in edges { inDeg[v, default: 0] += 1 }
         let startOrder = orderedIds.sorted { a, b in
-            let ia = inDeg[a] ?? 0
-            let ib = inDeg[b] ?? 0
-            if statePriority {
-                let pa = stateOrderPriority(nodeIndex[a].map { nodes[$0].kind })
-                let pb = stateOrderPriority(nodeIndex[b].map { nodes[$0].kind })
-                if pa != pb { return pa < pb }
-            }
-            if (ia == 0) != (ib == 0) { return ia == 0 }
-            return a < b
+            let pa = stateOrderPriority(nodeIndex[a].map { nodes[$0].kind })
+            let pb = stateOrderPriority(nodeIndex[b].map { nodes[$0].kind })
+            if pa != pb { return pa < pb }
+            let fia = forwardInDeg[a] ?? 0
+            let fib = forwardInDeg[b] ?? 0
+            if (fia == 0) != (fib == 0) { return fia == 0 }
+            let tia = totalInDeg[a] ?? 0
+            let tib = totalInDeg[b] ?? 0
+            if (tia == 0) != (tib == 0) { return tia == 0 }
+            return (declOrder[a] ?? 0) < (declOrder[b] ?? 0)
         }
         for id in startOrder where (state[id] ?? 0) == 0 {
             dfs(id)
@@ -315,8 +547,8 @@ public enum LayoutEngine {
             }
         }
 
-        // For state diagrams, push finalState nodes to the last layer
-        if statePriority {
+        // Always keep finalState at the terminal layer
+        if statePriority || orderedIds.contains(where: { nodeIndex[$0].map { nodes[$0].kind == .finalState } == true }) {
             let maxR = rank.values.max() ?? 0
             for id in orderedIds {
                 if let idx = nodeIndex[id], nodes[idx].kind == .finalState {
@@ -325,7 +557,6 @@ public enum LayoutEngine {
             }
         }
 
-        // Group nodes into layers
         let maxRank = rank.values.max() ?? 0
         var layers: [[String]] = Array(repeating: [], count: maxRank + 1)
         for id in orderedIds {
@@ -333,25 +564,27 @@ public enum LayoutEngine {
             layers[r].append(id)
         }
 
-        // 3. Barycenter crossing minimization (4 sweeps)
+        // 3. Barycenter crossing minimization (4 sweeps) honoring side-exit bias
         for _ in 0..<4 {
-            // Forward sweep
             if layers.count > 1 {
                 for r in 1..<layers.count {
                     var prevPos: [String: Double] = [:]
                     for (idx, nid) in layers[r - 1].enumerated() { prevPos[nid] = Double(idx) }
                     layers[r].sort { a, b in
-                        barycenter(of: a, neighbors: dagParents[a] ?? [], positions: prevPos)
-                            < barycenter(of: b, neighbors: dagParents[b] ?? [], positions: prevPos)
+                        let ba = barycenter(of: a, neighbors: dagParents[a] ?? [], positions: prevPos) + (sidePreference[a] ?? 0) * 0.45
+                        let bb = barycenter(of: b, neighbors: dagParents[b] ?? [], positions: prevPos) + (sidePreference[b] ?? 0) * 0.45
+                        if abs(ba - bb) > 0.01 { return ba < bb }
+                        return (declOrder[a] ?? 0) < (declOrder[b] ?? 0)
                     }
                 }
-                // Backward sweep
                 for r in stride(from: layers.count - 2, through: 0, by: -1) {
                     var nextPos: [String: Double] = [:]
                     for (idx, nid) in layers[r + 1].enumerated() { nextPos[nid] = Double(idx) }
                     layers[r].sort { a, b in
-                        barycenter(of: a, neighbors: dagAdj[a] ?? [], positions: nextPos)
-                            < barycenter(of: b, neighbors: dagAdj[b] ?? [], positions: nextPos)
+                        let ba = barycenter(of: a, neighbors: dagAdj[a] ?? [], positions: nextPos) + (sidePreference[a] ?? 0) * 0.45
+                        let bb = barycenter(of: b, neighbors: dagAdj[b] ?? [], positions: nextPos) + (sidePreference[b] ?? 0) * 0.45
+                        if abs(ba - bb) > 0.01 { return ba < bb }
+                        return (declOrder[a] ?? 0) < (declOrder[b] ?? 0)
                     }
                 }
             }
@@ -361,7 +594,6 @@ public enum LayoutEngine {
         var result: [String: Point2D] = [:]
         let isLR = (options.direction == .leftToRight)
 
-        // Precompute layer thicknesses & spans
         var layerPrimarySize: [Double] = []
         var layerCrossSpan: [Double] = []
 
@@ -478,7 +710,6 @@ public enum LayoutEngine {
         let n = indices.count
         var pos: [Point2D] = []
         pos.reserveCapacity(n)
-        // Deterministic circular initial placement so layout is reproducible
         let radius = max(240.0, Double(n) * 42.0)
         for i in 0..<n {
             let angle = (2.0 * Double.pi * Double(i)) / Double(n)
@@ -497,7 +728,6 @@ public enum LayoutEngine {
         for _ in 0..<iterations {
             var disp = Array(repeating: Point2D.zero, count: n)
 
-            // Repulsive forces
             for i in 0..<n {
                 for j in (i + 1)..<n {
                     let dx = pos[i].x - pos[j].x
@@ -513,7 +743,6 @@ public enum LayoutEngine {
                 }
             }
 
-            // Attractive forces along edges
             for (u, v) in links {
                 let dx = pos[u].x - pos[v].x
                 let dy = pos[u].y - pos[v].y
@@ -527,7 +756,6 @@ public enum LayoutEngine {
                 disp[v].y += fy
             }
 
-            // Gentle gravity toward origin
             for i in 0..<n {
                 disp[i].x -= pos[i].x * 0.04
                 disp[i].y -= pos[i].y * 0.04
@@ -539,7 +767,6 @@ public enum LayoutEngine {
             temp *= 0.94
         }
 
-        // Overlap resolution pass
         for _ in 0..<18 {
             for i in 0..<n {
                 for j in (i + 1)..<n {

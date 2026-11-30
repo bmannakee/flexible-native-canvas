@@ -348,4 +348,196 @@ final class BlueprintTests: XCTestCase {
         XCTAssertTrue(symbolsDoc.nodes.contains(where: { $0.title == "CodeASTExtractor" && $0.kind == .symbol }))
         XCTAssertGreaterThan(symbolsDoc.edges.count, 5)
     }
+
+    // MARK: - GitHub Issues #1-#6 Regression Tests
+
+    func testIssue1InitialAndFinalStateTitlesAppearInExports() throws {
+        var doc = CanvasDocument(
+            nodes: [
+                CanvasNode(id: "timer", kind: .initialState, title: "Timer 14:17 ET"),
+                CanvasNode(id: "done", kind: .finalState, title: "Proposals to Brian")
+            ],
+            edges: [
+                CanvasEdge(id: "e", fromNode: "timer", toNode: "done")
+            ]
+        )
+        LayoutEngine.apply(to: &doc, options: LayoutOptions(algorithm: .hierarchical, direction: .topToBottom))
+
+        let svg = SVGExporter.export(doc)
+        XCTAssertTrue(svg.contains("Timer 14:17 ET"))
+        XCTAssertTrue(svg.contains("Proposals to Brian"))
+
+        let png = try PNGExporter.export(doc)
+        XCTAssertEqual(Array(png.prefix(4)), [0x89, 0x50, 0x4E, 0x47])
+    }
+
+    func testIssue2And4PNGNoteBodyAndSubtitleTruncation() throws {
+        let withBody = CanvasDocument(nodes: [
+            CanvasNode(id: "n", kind: .note, title: "Pass lost", body: "11-26, 11-27: Token is expired", x: 0, y: 0)
+        ])
+        let withoutBody = CanvasDocument(nodes: [
+            CanvasNode(id: "n", kind: .note, title: "Pass lost", body: nil, x: 0, y: 0)
+        ])
+        let pngWith = try PNGExporter.export(withBody)
+        let pngWithout = try PNGExporter.export(withoutBody)
+        // Rendered pixels must differ because body text is now actually drawn in PNG!
+        XCTAssertNotEqual(pngWith, pngWithout)
+
+        // Issue #4: Long subtitle gets truncated with ellipsis and clipped in SVG
+        let longSub = CanvasDocument(nodes: [
+            CanvasNode(
+                id: "hub",
+                kind: .service,
+                title: "Ask project-hub",
+                subtitle: "confirm changed paths (9955be7 today and extra long trailing detail)",
+                x: 0, y: 0, width: 220, height: 86
+            )
+        ])
+        let svg = SVGExporter.export(longSub)
+        XCTAssertTrue(svg.contains("clipPath"))
+        XCTAssertTrue(svg.contains("…"))
+        XCTAssertFalse(svg.contains("trailing detail)"))
+    }
+
+    func testIssue3ObstacleAvoidingRoutingAndLabelsAboveNodes() {
+        // Exact repro from Issue #3
+        var doc = CanvasDocument(
+            nodes: [
+                CanvasNode(id: "verify", kind: .decision, title: "--verify exit?"),
+                CanvasNode(id: "hub", kind: .service, title: "Ask project-hub"),
+                CanvasNode(id: "commit", kind: .service, title: "commit, --mark, push")
+            ],
+            edges: [
+                CanvasEdge(id: "ok", fromNode: "verify", toNode: "commit", label: "0"),
+                CanvasEdge(id: "ask", fromNode: "verify", toNode: "hub", label: "2"),
+                CanvasEdge(id: "back", fromNode: "hub", toNode: "commit")
+            ]
+        )
+        LayoutEngine.apply(to: &doc, options: LayoutOptions(algorithm: .hierarchical, direction: .topToBottom))
+        let routes = EdgeRouter.routeAll(nodes: doc.nodes, edges: doc.edges)
+        let hub = doc.nodes.first { $0.id == "hub" }!
+        let okRoute = routes["ok"]!
+
+        // Skip-rank edge `ok` must NOT intersect the intermediate `hub` node!
+        for i in 0..<(okRoute.points.count - 1) {
+            XCTAssertFalse(
+                EdgeRouter.segmentIntersectsRect(a: okRoute.points[i], b: okRoute.points[i + 1], rect: hub.frame),
+                "Edge 'ok' should route around 'hub' instead of cutting through it"
+            )
+        }
+        // Label "0" must not sit inside `hub`
+        XCTAssertFalse(hub.frame.contains(okRoute.labelPosition))
+
+        // SVG must emit edge-labels AFTER nodes so labels always paint on top
+        let svg = SVGExporter.export(doc)
+        let nodesIdx = svg.range(of: "id=\"nodes\"")?.lowerBound
+        let labelsIdx = svg.range(of: "id=\"edge-labels\"")?.lowerBound
+        XCTAssertNotNil(nodesIdx)
+        XCTAssertNotNil(labelsIdx)
+        if let n = nodesIdx, let l = labelsIdx {
+            XCTAssertLessThan(n, l)
+        }
+    }
+
+    func testIssue6PinningLoopStabilityLadderLayoutPortSpreadAndLabelDeCollision() throws {
+        // 1. JSON `pin: true` alias + excludeNodeIds freeze positions during layout
+        let patchJSON = """
+        {
+          "replaceAll": true,
+          "upsertNodes": [
+            {"id": "a", "kind": "service", "title": "Start"},
+            {"id": "b", "kind": "service", "title": "Pinned Side", "x": 777, "y": 333, "pin": true},
+            {"id": "c", "kind": "service", "title": "End"}
+          ],
+          "upsertEdges": [
+            {"id": "e1", "fromNode": "a", "toNode": "c"}
+          ],
+          "layout": {"algorithm": "hierarchical", "direction": "tb"}
+        }
+        """
+        let batch = try JSONDecoder().decode(BatchMutation.self, from: Data(patchJSON.utf8))
+        let engine = GraphEngine()
+        engine.apply(batch)
+        let pinned = engine.node(id: "b")!
+        XCTAssertTrue(pinned.pinned)
+        XCTAssertEqual(pinned.x, 777, accuracy: 0.01)
+        XCTAssertEqual(pinned.y, 333, accuracy: 0.01)
+
+        // 2. Loop-back edge must NOT flip chain upside down (even when later node ID sorts alphabetically first!)
+        var loopDoc = CanvasDocument(
+            nodes: [
+                CanvasNode(id: "z-stage1", kind: .service, title: "Stage 1"),
+                CanvasNode(id: "m-stage2", kind: .service, title: "Stage 2"),
+                CanvasNode(id: "a-stage3", kind: .service, title: "Stage 3")
+            ],
+            edges: [
+                CanvasEdge(id: "l1", fromNode: "z-stage1", toNode: "m-stage2"),
+                CanvasEdge(id: "l2", fromNode: "m-stage2", toNode: "a-stage3"),
+                CanvasEdge(id: "loop", fromNode: "a-stage3", toNode: "z-stage1", label: "next pass")
+            ]
+        )
+        LayoutEngine.apply(to: &loopDoc, options: LayoutOptions(algorithm: .hierarchical, direction: .topToBottom))
+        let s1 = loopDoc.nodes.first { $0.id == "z-stage1" }!
+        let s2 = loopDoc.nodes.first { $0.id == "m-stage2" }!
+        let s3 = loopDoc.nodes.first { $0.id == "a-stage3" }!
+        XCTAssertLessThan(s1.y, s2.y)
+        XCTAssertLessThan(s2.y, s3.y)
+
+        // 3. Ladder layout: decision spine in a straight vertical column, "yes" results right, dashed config left
+        var ladderDoc = CanvasDocument(
+            nodes: [
+                CanvasNode(id: "cfg", kind: .note, title: "Thresholds"),
+                CanvasNode(id: "d1", kind: .decision, title: "Filter A?"),
+                CanvasNode(id: "r1", kind: .service, title: "Emit Call A"),
+                CanvasNode(id: "d2", kind: .decision, title: "Filter B?"),
+                CanvasNode(id: "r2", kind: .service, title: "Emit Call B"),
+                CanvasNode(id: "done", kind: .finalState, title: "Done")
+            ],
+            edges: [
+                CanvasEdge(id: "c1", fromNode: "cfg", toNode: "d1", lineStyle: .dashed),
+                CanvasEdge(id: "y1", fromNode: "d1", toNode: "r1", label: "yes"),
+                CanvasEdge(id: "n1", fromNode: "d1", toNode: "d2", label: "no"),
+                CanvasEdge(id: "y2", fromNode: "d2", toNode: "r2", label: "yes"),
+                CanvasEdge(id: "n2", fromNode: "d2", toNode: "done", label: "no")
+            ]
+        )
+        LayoutEngine.apply(to: &ladderDoc, options: LayoutOptions(algorithm: .ladder))
+        let cfg = ladderDoc.nodes.first { $0.id == "cfg" }!
+        let d1 = ladderDoc.nodes.first { $0.id == "d1" }!
+        let d2 = ladderDoc.nodes.first { $0.id == "d2" }!
+        let r1 = ladderDoc.nodes.first { $0.id == "r1" }!
+        let r2 = ladderDoc.nodes.first { $0.id == "r2" }!
+        let done = ladderDoc.nodes.first { $0.id == "done" }!
+
+        // Spine is vertically aligned & descending
+        XCTAssertEqual(d1.center.x, d2.center.x, accuracy: 24.0)
+        XCTAssertLessThan(d1.y, d2.y)
+        XCTAssertLessThan(d2.y, done.y)
+        // "yes" results sit strictly to the right of their decisions
+        XCTAssertGreaterThan(r1.x, d1.frame.maxX)
+        XCTAssertGreaterThan(r2.x, d2.frame.maxX)
+        // Dashed side-input sits strictly to the left of d1
+        XCTAssertLessThan(cfg.frame.maxX, d1.x)
+
+        // 4. Converging edges spread across distinct port X coordinates & sibling edge labels do not collide
+        let hubNodes: [CanvasNode] = [
+            CanvasNode(id: "src1", kind: .service, title: "S1", x: 0, y: 0),
+            CanvasNode(id: "src2", kind: .service, title: "S2", x: 260, y: 0),
+            CanvasNode(id: "src3", kind: .service, title: "S3", x: 520, y: 0),
+            CanvasNode(id: "sink", kind: .service, title: "Sink", x: 260, y: 260)
+        ]
+        let hubEdges: [CanvasEdge] = [
+            CanvasEdge(id: "h1", fromNode: "src1", toNode: "sink", label: "Call[]"),
+            CanvasEdge(id: "h2", fromNode: "src2", toNode: "sink", label: "all genes"),
+            CanvasEdge(id: "h3", fromNode: "src3", toNode: "sink", label: "fallback")
+        ]
+        let hubRoutes = EdgeRouter.routeAll(nodes: hubNodes, edges: hubEdges)
+        let endXs = ["h1", "h2", "h3"].compactMap { hubRoutes[$0]?.points.last?.x }
+        XCTAssertEqual(endXs.count, 3)
+        XCTAssertGreaterThan(abs(endXs[2] - endXs[0]), 40.0)
+        // Verify labels h1 and h2 do not overlap
+        let lp1 = hubRoutes["h1"]!.labelPosition
+        let lp2 = hubRoutes["h2"]!.labelPosition
+        XCTAssertGreaterThan(lp1.distance(to: lp2), 18.0)
+    }
 }

@@ -36,6 +36,78 @@ public final class TextTextureCache: @unchecked Sendable {
         edgeLabelCache.removeAll()
     }
 
+    public func textureForStateCaption(_ node: CanvasNode, theme: ThemeMode, backingScale: CGFloat) -> CachedTexture? {
+        guard node.shape == .circle || node.shape == .doubleCircle else { return nil }
+        let title = node.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { return nil }
+        let scale = max(2.0, min(3.0, backingScale))
+        let cacheKey = "statecap:\(node.id)"
+
+        var hasher = Hasher()
+        hasher.combine(title)
+        hasher.combine(node.subtitle)
+        hasher.combine(node.color)
+        hasher.combine(node.customHex)
+        hasher.combine(theme)
+        hasher.combine(Int(round(scale * 10)))
+        let keyHash = hasher.finalize()
+
+        if let existing = nodeCache[cacheKey], existing.hash == keyHash {
+            let updated = CachedTexture(
+                texture: existing.entry.texture,
+                worldWidth: existing.entry.worldWidth,
+                worldHeight: existing.entry.worldHeight,
+                lastUsedFrame: frameCounter
+            )
+            nodeCache[cacheKey] = (keyHash, updated)
+            return updated
+        }
+
+        let palette = BlueprintPalette.palette(for: theme)
+        let accent = node.resolvedAccentColor(for: theme)
+        let hasSub = (node.subtitle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+        let w = max(44.0, min(260.0, max(Double(title.count) * 6.5 + 18.0, hasSub ? Double(node.subtitle!.count) * 5.8 + 16.0 : 0)))
+        let h = hasSub ? 32.0 : 21.0
+        let pxW = max(1, Int(ceil(w * Double(scale))))
+        let pxH = max(1, Int(ceil(h * Double(scale))))
+        let bytesPerRow = pxW * 4
+        var pixels = [UInt8](repeating: 0, count: bytesPerRow * pxH)
+        let cs = CGColorSpaceCreateDeviceRGB()
+
+        guard let ctx = CGContext(
+            data: &pixels,
+            width: pxW,
+            height: pxH,
+            bitsPerComponent: 8,
+            bytesPerRow: bytesPerRow,
+            space: cs,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+
+        ctx.translateBy(x: 0, y: CGFloat(pxH))
+        ctx.scaleBy(x: scale, y: -scale)
+
+        let pill = CGRect(x: 1, y: 1, width: w - 2, height: h - 2)
+        let path = CGPath(roundedRect: pill, cornerWidth: 4, cornerHeight: 4, transform: nil)
+        ctx.setFillColor(cg(palette.surface.withAlpha(0.92)))
+        ctx.addPath(path)
+        ctx.fillPath()
+        ctx.setStrokeColor(cg(accent.withAlpha(0.48)))
+        ctx.setLineWidth(1.0)
+        ctx.addPath(path)
+        ctx.strokePath()
+
+        drawCenteredLine(ctx: ctx, text: title, cx: w * 0.5, cy: hasSub ? 10.5 : h * 0.5, maxWidth: w - 10, fontName: "Menlo-Bold", size: 10.5, color: palette.textPrimary)
+        if hasSub, let sub = node.subtitle {
+            drawCenteredLine(ctx: ctx, text: sub, cx: w * 0.5, cy: 23.0, maxWidth: w - 10, fontName: "Menlo-Regular", size: 9.0, color: palette.textSecondary)
+        }
+
+        guard let tex = makeTexture(pixels: pixels, width: pxW, height: pxH) else { return nil }
+        let entry = CachedTexture(texture: tex, worldWidth: w, worldHeight: h, lastUsedFrame: frameCounter)
+        nodeCache[cacheKey] = (keyHash, entry)
+        return entry
+    }
+
     public func textureForNode(_ node: CanvasNode, theme: ThemeMode, backingScale: CGFloat) -> CachedTexture? {
         if node.shape == .circle || node.shape == .doubleCircle {
             return nil

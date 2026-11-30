@@ -2,6 +2,7 @@ import Foundation
 
 public enum LayoutAlgorithm: String, Codable, Sendable, CaseIterable {
     case hierarchical
+    case ladder
     case stateMachine
     case grid
     case force
@@ -20,6 +21,7 @@ public struct LayoutOptions: Codable, Sendable, Equatable {
     public var groupPadding: Double
     public var snapToGrid: Double
     public var nodeIds: [String]?
+    public var excludeNodeIds: [String]?
 
     public init(
         algorithm: LayoutAlgorithm = .hierarchical,
@@ -28,7 +30,8 @@ public struct LayoutOptions: Codable, Sendable, Equatable {
         rankSpacing: Double = 88,
         groupPadding: Double = 36,
         snapToGrid: Double = 20,
-        nodeIds: [String]? = nil
+        nodeIds: [String]? = nil,
+        excludeNodeIds: [String]? = nil
     ) {
         self.algorithm = algorithm
         self.direction = direction
@@ -37,10 +40,11 @@ public struct LayoutOptions: Codable, Sendable, Equatable {
         self.groupPadding = groupPadding
         self.snapToGrid = snapToGrid
         self.nodeIds = nodeIds
+        self.excludeNodeIds = excludeNodeIds
     }
 
     enum CodingKeys: String, CodingKey {
-        case algorithm, direction, nodeSpacing, rankSpacing, groupPadding, snapToGrid, nodeIds
+        case algorithm, direction, nodeSpacing, rankSpacing, groupPadding, snapToGrid, nodeIds, excludeNodeIds
     }
 
     public init(from decoder: Decoder) throws {
@@ -52,6 +56,7 @@ public struct LayoutOptions: Codable, Sendable, Equatable {
         self.groupPadding = try c.decodeIfPresent(Double.self, forKey: .groupPadding) ?? 36
         self.snapToGrid = try c.decodeIfPresent(Double.self, forKey: .snapToGrid) ?? 20
         self.nodeIds = try c.decodeIfPresent([String].self, forKey: .nodeIds)
+        self.excludeNodeIds = try c.decodeIfPresent([String].self, forKey: .excludeNodeIds)
     }
 }
 
@@ -76,6 +81,7 @@ public struct NodePatch: Codable, Sendable, Equatable {
     public var tags: [String]?
     public var collapsed: Bool?
     public var locked: Bool?
+    public var pinned: Bool?
     public var zIndex: Int?
     public var metadata: [String: String]?
 
@@ -99,6 +105,7 @@ public struct NodePatch: Codable, Sendable, Equatable {
         tags: [String]? = nil,
         collapsed: Bool? = nil,
         locked: Bool? = nil,
+        pinned: Bool? = nil,
         zIndex: Int? = nil,
         metadata: [String: String]? = nil
     ) {
@@ -121,8 +128,67 @@ public struct NodePatch: Codable, Sendable, Equatable {
         self.tags = tags
         self.collapsed = collapsed
         self.locked = locked
+        self.pinned = pinned
         self.zIndex = zIndex
         self.metadata = metadata
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, kind, shape, title, subtitle, body, language
+        case x, y, width, height, color, customHex, codeRef, parentId, clearParent
+        case tags, collapsed, locked, pinned, pin, zIndex, metadata
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(String.self, forKey: .id)
+        self.kind = try c.decodeIfPresent(NodeKind.self, forKey: .kind)
+        self.shape = try c.decodeIfPresent(NodeShape.self, forKey: .shape)
+        self.title = try c.decodeIfPresent(String.self, forKey: .title)
+        self.subtitle = try c.decodeIfPresent(String.self, forKey: .subtitle)
+        self.body = try c.decodeIfPresent(String.self, forKey: .body)
+        self.language = try c.decodeIfPresent(String.self, forKey: .language)
+        self.x = try c.decodeIfPresent(Double.self, forKey: .x)
+        self.y = try c.decodeIfPresent(Double.self, forKey: .y)
+        self.width = try c.decodeIfPresent(Double.self, forKey: .width)
+        self.height = try c.decodeIfPresent(Double.self, forKey: .height)
+        self.color = try c.decodeIfPresent(SemanticColor.self, forKey: .color)
+        self.customHex = try c.decodeIfPresent(String.self, forKey: .customHex)
+        self.codeRef = try c.decodeIfPresent(CodeReference.self, forKey: .codeRef)
+        self.parentId = try c.decodeIfPresent(String.self, forKey: .parentId)
+        self.clearParent = try c.decodeIfPresent(Bool.self, forKey: .clearParent)
+        self.tags = try c.decodeIfPresent([String].self, forKey: .tags)
+        self.collapsed = try c.decodeIfPresent(Bool.self, forKey: .collapsed)
+        self.locked = try c.decodeIfPresent(Bool.self, forKey: .locked)
+        self.pinned = try c.decodeIfPresent(Bool.self, forKey: .pinned) ?? (try c.decodeIfPresent(Bool.self, forKey: .pin))
+        self.zIndex = try c.decodeIfPresent(Int.self, forKey: .zIndex)
+        self.metadata = try c.decodeIfPresent([String: String].self, forKey: .metadata)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encodeIfPresent(kind, forKey: .kind)
+        try c.encodeIfPresent(shape, forKey: .shape)
+        try c.encodeIfPresent(title, forKey: .title)
+        try c.encodeIfPresent(subtitle, forKey: .subtitle)
+        try c.encodeIfPresent(body, forKey: .body)
+        try c.encodeIfPresent(language, forKey: .language)
+        try c.encodeIfPresent(x, forKey: .x)
+        try c.encodeIfPresent(y, forKey: .y)
+        try c.encodeIfPresent(width, forKey: .width)
+        try c.encodeIfPresent(height, forKey: .height)
+        try c.encodeIfPresent(color, forKey: .color)
+        try c.encodeIfPresent(customHex, forKey: .customHex)
+        try c.encodeIfPresent(codeRef, forKey: .codeRef)
+        try c.encodeIfPresent(parentId, forKey: .parentId)
+        try c.encodeIfPresent(clearParent, forKey: .clearParent)
+        try c.encodeIfPresent(tags, forKey: .tags)
+        try c.encodeIfPresent(collapsed, forKey: .collapsed)
+        try c.encodeIfPresent(locked, forKey: .locked)
+        try c.encodeIfPresent(pinned, forKey: .pinned)
+        try c.encodeIfPresent(zIndex, forKey: .zIndex)
+        try c.encodeIfPresent(metadata, forKey: .metadata)
     }
 }
 

@@ -92,6 +92,9 @@ struct TopBarHUD: View {
                     Button("Hierarchical (Top → Bottom) ⌘L") {
                         appState.runAutoLayout(options: LayoutOptions(algorithm: .hierarchical, direction: .topToBottom))
                     }
+                    Button("Decision Ladder (Column + Branches)") {
+                        appState.runAutoLayout(options: LayoutOptions(algorithm: .ladder, direction: .topToBottom))
+                    }
                     Button("Hierarchical (Left → Right)") {
                         appState.runAutoLayout(options: LayoutOptions(algorithm: .hierarchical, direction: .leftToRight))
                     }

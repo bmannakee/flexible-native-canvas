@@ -2,8 +2,8 @@ import Foundation
 import BlueprintCore
 
 /// Full Model Context Protocol (MCP) stdio JSON-RPC 2.0 server (`blueprint mcp`).
-/// Lets coding agents inspect, build, mutate, auto-layout, focus, highlight, scan repos,
-/// and export live diagrams in the running Blueprint macOS app instantaneously.
+/// Supports multi-tab addressing via optional `canvas` (tab ID, file path, filename, or title)
+/// so agents can update background canvases without interrupting the canvas the user is reading.
 final class MCPServer {
     private let client: IPCClient
 
@@ -30,10 +30,7 @@ final class MCPServer {
             let id = obj["id"]
             let params = obj["params"] as? [String: Any] ?? [:]
 
-            // Notifications (no id) require no response
-            if id == nil {
-                continue
-            }
+            if id == nil { continue }
 
             let response = handleMethod(method, id: id!, params: params)
             writeJSON(response)
@@ -54,7 +51,7 @@ final class MCPServer {
                     ],
                     "serverInfo": [
                         "name": "blueprint-canvas",
-                        "version": "1.0.0"
+                        "version": "1.1.0"
                     ]
                 ]
             ]
@@ -132,16 +129,43 @@ final class MCPServer {
     // MARK: - Tool Execution
 
     private func executeTool(name: String, args: [String: Any]) -> (String, Bool) {
+        let canvas = args["canvas"] as? String
         do {
             switch name {
+            case "canvas_list_tabs":
+                let resp = try client.send(IPCRequest(command: .listTabs, sourceAgent: "MCP Agent"))
+                guard resp.ok, let st = resp.status else {
+                    return (resp.error ?? "Blueprint app not reachable", true)
+                }
+                let enc = JSONEncoder()
+                enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+                let data = try enc.encode(st.tabs ?? [])
+                return (String(data: data, encoding: .utf8) ?? "[]", false)
+
+            case "canvas_new_tab":
+                let title = args["title"] as? String
+                let bg = args["background"] as? Bool ?? false
+                let resp = try client.send(IPCRequest(
+                    command: .newTab,
+                    filePath: args["filePath"] as? String,
+                    title: title,
+                    background: bg,
+                    sourceAgent: "MCP Agent"
+                ))
+                if resp.ok {
+                    return ("Created tab \(resp.tabId ?? "") (\(title ?? "Untitled Blueprint")).", false)
+                }
+                return (resp.error ?? "Failed to create tab", true)
+
             case "canvas_get_state":
-                let doc = try loadDocument(args: args)
+                let doc = try loadDocument(args: args, canvas: canvas)
                 let summaryOnly = args["summaryOnly"] as? Bool ?? false
                 if summaryOnly {
                     let lines = doc.nodes.map { n in
                         let ref = n.codeRef.map { " [\($0.displayBadge)]" } ?? ""
                         let parent = n.parentId.map { " (in \($0))" } ?? ""
-                        return "- \(n.id) [\(n.kind.rawValue)] \"\(n.title)\"\(ref)\(parent)"
+                        let pin = n.pinned ? " [pinned]" : ""
+                        return "- \(n.id) [\(n.kind.rawValue)] \"\(n.title)\"\(ref)\(parent)\(pin)"
                     }
                     let edgeLines = doc.edges.map { e in
                         let lbl = e.label.map { " : \($0)" } ?? ""
@@ -163,12 +187,10 @@ final class MCPServer {
                     if batch.fitView == nil { batch.fitView = true }
                 }
                 batch.sourceAgent = args["sourceAgent"] as? String ?? "MCP Agent"
-                return try applyBatch(batch, filePath: args["filePath"] as? String)
+                return try applyBatch(batch, canvas: canvas, filePath: args["filePath"] as? String)
 
             case "canvas_upsert_nodes":
-                guard let rawNodes = args["nodes"] else {
-                    return ("Missing 'nodes' array", true)
-                }
+                guard let rawNodes = args["nodes"] else { return ("Missing 'nodes' array", true) }
                 let nodeData = try JSONSerialization.data(withJSONObject: rawNodes)
                 let patches = try JSONDecoder().decode([NodePatch].self, from: nodeData)
                 let autoLayout = args["autoLayout"] as? Bool ?? false
@@ -178,26 +200,24 @@ final class MCPServer {
                     fitView: args["fitView"] as? Bool,
                     sourceAgent: "MCP Agent"
                 )
-                return try applyBatch(batch, filePath: args["filePath"] as? String)
+                return try applyBatch(batch, canvas: canvas, filePath: args["filePath"] as? String)
 
             case "canvas_delete_nodes":
                 let ids = args["nodeIds"] as? [String] ?? []
                 let batch = BatchMutation(deleteNodeIds: ids, sourceAgent: "MCP Agent")
-                return try applyBatch(batch, filePath: args["filePath"] as? String)
+                return try applyBatch(batch, canvas: canvas, filePath: args["filePath"] as? String)
 
             case "canvas_upsert_edges":
-                guard let rawEdges = args["edges"] else {
-                    return ("Missing 'edges' array", true)
-                }
+                guard let rawEdges = args["edges"] else { return ("Missing 'edges' array", true) }
                 let edgeData = try JSONSerialization.data(withJSONObject: rawEdges)
                 let patches = try JSONDecoder().decode([EdgePatch].self, from: edgeData)
                 let batch = BatchMutation(upsertEdges: patches, sourceAgent: "MCP Agent")
-                return try applyBatch(batch, filePath: args["filePath"] as? String)
+                return try applyBatch(batch, canvas: canvas, filePath: args["filePath"] as? String)
 
             case "canvas_delete_edges":
                 let ids = args["edgeIds"] as? [String] ?? []
                 let batch = BatchMutation(deleteEdgeIds: ids, sourceAgent: "MCP Agent")
-                return try applyBatch(batch, filePath: args["filePath"] as? String)
+                return try applyBatch(batch, canvas: canvas, filePath: args["filePath"] as? String)
 
             case "canvas_auto_layout":
                 let algoStr = args["algorithm"] as? String ?? "hierarchical"
@@ -205,7 +225,8 @@ final class MCPServer {
                 let opts = LayoutOptions(
                     algorithm: LayoutAlgorithm(rawValue: algoStr) ?? .hierarchical,
                     direction: LayoutDirection(rawValue: dirStr) ?? .topToBottom,
-                    nodeIds: args["nodeIds"] as? [String]
+                    nodeIds: args["nodeIds"] as? [String],
+                    excludeNodeIds: args["excludeNodeIds"] as? [String]
                 )
                 if let filePath = args["filePath"] as? String, !client.isServerReachable() {
                     let url = URL(fileURLWithPath: filePath)
@@ -214,20 +235,21 @@ final class MCPServer {
                     try doc.save(to: url)
                     return ("Applied \(opts.algorithm.rawValue) layout to \(filePath)", false)
                 }
-                let resp = try client.send(IPCRequest(command: .autoLayout, layout: opts, sourceAgent: "MCP Agent"))
-                return (resp.ok ? "Applied \(opts.algorithm.rawValue) (\(opts.direction.rawValue)) layout live." : (resp.error ?? "Layout failed"), !resp.ok)
+                let resp = try client.send(IPCRequest(command: .autoLayout, canvas: canvas, layout: opts, sourceAgent: "MCP Agent"))
+                return (resp.ok ? "Applied \(opts.algorithm.rawValue) (\(opts.direction.rawValue)) layout live (tab \(resp.tabId ?? ""))." : (resp.error ?? "Layout failed"), !resp.ok)
 
             case "canvas_focus_viewport":
                 let ids = args["nodeIds"] as? [String]
                 let fitAll = args["fitAll"] as? Bool ?? (ids == nil || ids?.isEmpty == true)
                 let resp = try client.send(IPCRequest(
                     command: .focusNodes,
+                    canvas: canvas,
                     nodeIds: ids,
                     fitView: fitAll,
                     sourceAgent: "MCP Agent"
                 ))
                 if let hl = ids, !hl.isEmpty, (args["highlight"] as? Bool ?? true) {
-                    _ = try? client.send(IPCRequest(command: .highlight, nodeIds: hl, sourceAgent: "MCP Agent"))
+                    _ = try? client.send(IPCRequest(command: .highlight, canvas: canvas, nodeIds: hl, sourceAgent: "MCP Agent"))
                 }
                 return (resp.ok ? "Viewport focused." : (resp.error ?? "Focus failed"), !resp.ok)
 
@@ -236,6 +258,7 @@ final class MCPServer {
                 let eIds = args["edgeIds"] as? [String] ?? []
                 let resp = try client.send(IPCRequest(
                     command: .highlight,
+                    canvas: canvas,
                     nodeIds: nIds,
                     edgeIds: eIds,
                     sourceAgent: "MCP Agent"
@@ -243,29 +266,32 @@ final class MCPServer {
                 return (resp.ok ? "Highlighted \(nIds.count) nodes, \(eIds.count) edges." : (resp.error ?? "Failed"), !resp.ok)
 
             case "canvas_scan_repo":
-                guard let path = args["path"] as? String else {
-                    return ("Missing 'path' parameter", true)
-                }
+                guard let path = args["path"] as? String else { return ("Missing 'path' parameter", true) }
                 let detail = (args["detailLevel"] as? String).flatMap(RepoDetailLevel.init(rawValue:)) ?? .files
                 let scanOpts = RepoScanOptions(detailLevel: detail, direction: .topToBottom)
                 if let outPath = args["outFile"] as? String {
                     let doc = try RepoAnalyzer.scan(directory: URL(fileURLWithPath: path), options: scanOpts)
                     try doc.save(to: URL(fileURLWithPath: outPath))
                     if client.isServerReachable() {
-                        _ = try? client.send(IPCRequest(command: .openFile, filePath: outPath, sourceAgent: "MCP Agent"))
+                        _ = try? client.send(IPCRequest(command: .openFile, filePath: outPath, background: args["background"] as? Bool, sourceAgent: "MCP Agent"))
                     }
                     return ("Scanned repo \(path) (\(detail.rawValue)): \(doc.nodes.count) nodes, \(doc.edges.count) edges -> saved to \(outPath)", false)
                 }
-                let resp = try client.send(IPCRequest(command: .scanRepo, filePath: path, detailLevel: detail, sourceAgent: "MCP Agent"))
+                let resp = try client.send(IPCRequest(
+                    command: .scanRepo,
+                    canvas: canvas,
+                    filePath: path,
+                    detailLevel: detail,
+                    background: args["background"] as? Bool,
+                    sourceAgent: "MCP Agent"
+                ))
                 if resp.ok, let st = resp.status {
-                    return ("Scanned repo live into canvas (\(detail.rawValue)): \(st.nodeCount) nodes, \(st.edgeCount) edges.", false)
+                    return ("Scanned repo live into tab \(resp.tabId ?? "") (\(detail.rawValue)): \(st.nodeCount) nodes, \(st.edgeCount) edges.", false)
                 }
                 return (resp.error ?? "Scan failed", true)
 
             case "canvas_inspect_ast":
-                guard let path = args["path"] as? String else {
-                    return ("Missing 'path' parameter", true)
-                }
+                guard let path = args["path"] as? String else { return ("Missing 'path' parameter", true) }
                 let url = URL(fileURLWithPath: path)
                 let source = try String(contentsOf: url, encoding: .utf8)
                 let ext = url.pathExtension.lowercased()
@@ -280,7 +306,7 @@ final class MCPServer {
             case "canvas_export":
                 let format = (args["format"] as? String ?? "svg").lowercased()
                 let outPath = args["outPath"] as? String
-                let doc = try loadDocument(args: args)
+                let doc = try loadDocument(args: args, canvas: canvas)
                 switch format {
                 case "svg":
                     let svg = SVGExporter.export(doc)
@@ -305,8 +331,18 @@ final class MCPServer {
 
             case "canvas_open_file":
                 guard let path = args["filePath"] as? String else { return ("Missing filePath", true) }
-                let resp = try client.send(IPCRequest(command: .openFile, filePath: path, sourceAgent: "MCP Agent"))
-                return (resp.ok ? "Opened \(path) in Blueprint app." : (resp.error ?? "Open failed"), !resp.ok)
+                let bg = args["background"] as? Bool ?? false
+                let resp = try client.send(IPCRequest(command: .openFile, filePath: path, background: bg, sourceAgent: "MCP Agent"))
+                return (resp.ok ? "Opened \(path) in tab \(resp.tabId ?? "")." : (resp.error ?? "Open failed"), !resp.ok)
+
+            case "canvas_save_file":
+                let resp = try client.send(IPCRequest(
+                    command: .saveFile,
+                    canvas: canvas,
+                    filePath: args["filePath"] as? String,
+                    sourceAgent: "MCP Agent"
+                ))
+                return (resp.ok ? "Saved canvas tab \(resp.tabId ?? "") to \(args["filePath"] as? String ?? resp.status?.filePath ?? "disk")." : (resp.error ?? "Save failed"), !resp.ok)
 
             default:
                 return ("Unknown tool: \(name)", true)
@@ -316,23 +352,23 @@ final class MCPServer {
         }
     }
 
-    private func loadDocument(args: [String: Any]) throws -> CanvasDocument {
+    private func loadDocument(args: [String: Any], canvas: String?) throws -> CanvasDocument {
         if let filePath = args["filePath"] as? String, !client.isServerReachable() {
             return try CanvasDocument.load(from: URL(fileURLWithPath: filePath))
         }
-        let resp = try client.send(IPCRequest(command: .getDocument, sourceAgent: "MCP Agent"))
+        let resp = try client.send(IPCRequest(command: .getDocument, canvas: canvas, sourceAgent: "MCP Agent"))
         if let doc = resp.document { return doc }
         if let filePath = args["filePath"] as? String {
             return try CanvasDocument.load(from: URL(fileURLWithPath: filePath))
         }
-        throw IPCClientError.notConnected(client.socketPath)
+        throw IPCClientError.notConnected(resp.error ?? client.socketPath)
     }
 
-    private func applyBatch(_ batch: BatchMutation, filePath: String?) throws -> (String, Bool) {
+    private func applyBatch(_ batch: BatchMutation, canvas: String?, filePath: String?) throws -> (String, Bool) {
         if client.isServerReachable() {
-            let resp = try client.send(IPCRequest(command: .applyBatch, batch: batch, sourceAgent: batch.sourceAgent))
+            let resp = try client.send(IPCRequest(command: .applyBatch, canvas: canvas, batch: batch, sourceAgent: batch.sourceAgent))
             if resp.ok, let m = resp.mutation {
-                return ("Live canvas updated (rev \(m.revision)): \(m.nodeCount) nodes, \(m.edgeCount) edges (touched \(m.touchedNodeIds.count)n / \(m.touchedEdgeIds.count)e).", false)
+                return ("Live canvas updated (tab \(resp.tabId ?? ""), rev \(m.revision)): \(m.nodeCount) nodes, \(m.edgeCount) edges (touched \(m.touchedNodeIds.count)n / \(m.touchedEdgeIds.count)e).", false)
             }
             return (resp.error ?? "Failed to apply batch", true)
         }
@@ -363,18 +399,25 @@ final class MCPServer {
     // MARK: - MCP Tool Schema Definitions
 
     private func toolDefinitions() -> [[String: Any]] {
+        let canvasParam: [String: Any] = [
+            "type": "string",
+            "description": "Optional target tab (tab ID, file path, filename, or canvas title). Defaults to the active tab; specifying a background tab updates it without interrupting the user."
+        ]
+
         let nodeProps: [String: Any] = [
             "id": ["type": "string", "description": "Unique stable identifier for this node"],
             "kind": ["type": "string", "enum": NodeKind.allCases.map(\.rawValue), "description": "Semantic node type"],
             "shape": ["type": "string", "enum": NodeShape.allCases.map(\.rawValue)],
-            "title": ["type": "string", "description": "Primary monospace heading"],
+            "title": ["type": "string", "description": "Primary monospace heading (also shown below initialState/finalState circles)"],
             "subtitle": ["type": "string", "description": "Secondary metadata line"],
-            "body": ["type": "string", "description": "Description, markdown, or code snippet"],
+            "body": ["type": "string", "description": "Description, note text, markdown, or code snippet"],
             "language": ["type": "string", "description": "Language for syntax highlighting (swift, typescript, python, rust, go)"],
-            "x": ["type": "number", "description": "Optional X coordinate (omit when using auto-layout)"],
-            "y": ["type": "number", "description": "Optional Y coordinate (omit when using auto-layout)"],
+            "x": ["type": "number", "description": "Optional X coordinate"],
+            "y": ["type": "number", "description": "Optional Y coordinate"],
             "width": ["type": "number"],
             "height": ["type": "number"],
+            "pin": ["type": "boolean", "description": "Freeze this node's x/y position during auto-layout"],
+            "pinned": ["type": "boolean", "description": "Alias for pin"],
             "color": ["type": "string", "enum": SemanticColor.allCases.map(\.rawValue)],
             "parentId": ["type": "string", "description": "Optional ID of a parent module/frame container"],
             "codeRef": [
@@ -392,6 +435,8 @@ final class MCPServer {
             "id": ["type": "string"],
             "fromNode": ["type": "string"],
             "toNode": ["type": "string"],
+            "fromSide": ["type": "string", "enum": PortSide.allCases.map(\.rawValue), "description": "Optional exit side (e.g. 'right' for diamond yes-branches)"],
+            "toSide": ["type": "string", "enum": PortSide.allCases.map(\.rawValue)],
             "label": ["type": "string"],
             "color": ["type": "string", "enum": SemanticColor.allCases.map(\.rawValue)],
             "routing": ["type": "string", "enum": EdgeRouting.allCases.map(\.rawValue)],
@@ -399,13 +444,40 @@ final class MCPServer {
             "animated": ["type": "boolean", "description": "Enable subtle glowing data-flow pulse along edge"]
         ]
 
+        let layoutSchema: [String: Any] = [
+            "type": "object",
+            "properties": [
+                "algorithm": ["type": "string", "enum": LayoutAlgorithm.allCases.map(\.rawValue), "description": "hierarchical (default), ladder (straight decision column + right branches + left side-inputs), stateMachine, grid, force"],
+                "direction": ["type": "string", "enum": ["tb", "lr"]],
+                "excludeNodeIds": ["type": "array", "items": ["type": "string"], "description": "Node IDs to leave frozen at their current coordinates"]
+            ]
+        ]
+
         return [
             [
-                "name": "canvas_get_state",
-                "description": "Read the current Blueprint canvas state (nodes, edges, modules, code references). Set summaryOnly=true for a compact overview.",
+                "name": "canvas_list_tabs",
+                "description": "List all open canvas tabs in Blueprint (tab ID, title, filePath, node/edge count, isActive, isDirty).",
+                "inputSchema": ["type": "object", "properties": [:]]
+            ],
+            [
+                "name": "canvas_new_tab",
+                "description": "Create a new blank canvas tab in Blueprint (optionally in the background without stealing focus).",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
+                        "title": ["type": "string"],
+                        "filePath": ["type": "string"],
+                        "background": ["type": "boolean"]
+                    ]
+                ]
+            ],
+            [
+                "name": "canvas_get_state",
+                "description": "Read a Blueprint canvas state (nodes, edges, modules, code references). Set summaryOnly=true for a compact overview.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "canvas": canvasParam,
                         "summaryOnly": ["type": "boolean"],
                         "filePath": ["type": "string", "description": "Optional fallback .canvas file if app is not running"]
                     ]
@@ -413,21 +485,16 @@ final class MCPServer {
             ],
             [
                 "name": "canvas_replace_diagram",
-                "description": "Replace the live canvas with a complete declarative diagram (modules, services, code cards, state machines, edges) and automatically lay it out and fit the viewport in a single instant frame. Coordinates are completely optional!",
+                "description": "Replace a canvas with a complete declarative diagram (supports per-node pin:true, ladder/hierarchical layout, obstacle-avoiding orthogonal edges) in one atomic frame.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
+                        "canvas": canvasParam,
                         "title": ["type": "string"],
                         "repoRoot": ["type": "string"],
                         "upsertNodes": ["type": "array", "items": ["type": "object", "properties": nodeProps, "required": ["id"]]],
                         "upsertEdges": ["type": "array", "items": ["type": "object", "properties": edgeProps, "required": ["id", "fromNode", "toNode"]]],
-                        "layout": [
-                            "type": "object",
-                            "properties": [
-                                "algorithm": ["type": "string", "enum": LayoutAlgorithm.allCases.map(\.rawValue)],
-                                "direction": ["type": "string", "enum": ["lr", "tb"]]
-                            ]
-                        ],
+                        "layout": layoutSchema,
                         "filePath": ["type": "string"]
                     ],
                     "required": ["upsertNodes"]
@@ -435,23 +502,18 @@ final class MCPServer {
             ],
             [
                 "name": "canvas_apply_batch",
-                "description": "Apply an atomic batch of node/edge upserts, deletions, optional auto-layout, highlights, and viewport focus to the live canvas instantaneously.",
+                "description": "Apply an atomic batch of node/edge upserts, deletions, optional auto-layout, highlights, and viewport focus instantaneously.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
+                        "canvas": canvasParam,
                         "title": ["type": "string"],
                         "replaceAll": ["type": "boolean"],
                         "upsertNodes": ["type": "array", "items": ["type": "object", "properties": nodeProps, "required": ["id"]]],
                         "deleteNodeIds": ["type": "array", "items": ["type": "string"]],
                         "upsertEdges": ["type": "array", "items": ["type": "object", "properties": edgeProps, "required": ["id"]]],
                         "deleteEdgeIds": ["type": "array", "items": ["type": "string"]],
-                        "layout": [
-                            "type": "object",
-                            "properties": [
-                                "algorithm": ["type": "string", "enum": LayoutAlgorithm.allCases.map(\.rawValue)],
-                                "direction": ["type": "string", "enum": ["lr", "tb"]]
-                            ]
-                        ],
+                        "layout": layoutSchema,
                         "focusNodeIds": ["type": "array", "items": ["type": "string"]],
                         "highlightNodeIds": ["type": "array", "items": ["type": "string"]],
                         "fitView": ["type": "boolean"],
@@ -461,10 +523,11 @@ final class MCPServer {
             ],
             [
                 "name": "canvas_upsert_nodes",
-                "description": "Add or update one or more nodes on the live canvas.",
+                "description": "Add or update one or more nodes on the active or named canvas tab.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
+                        "canvas": canvasParam,
                         "nodes": ["type": "array", "items": ["type": "object", "properties": nodeProps, "required": ["id"]]],
                         "autoLayout": ["type": "boolean"],
                         "fitView": ["type": "boolean"],
@@ -475,10 +538,11 @@ final class MCPServer {
             ],
             [
                 "name": "canvas_delete_nodes",
-                "description": "Delete nodes (and their incident edges) from the live canvas.",
+                "description": "Delete nodes (and their incident edges) from the active or named canvas tab.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
+                        "canvas": canvasParam,
                         "nodeIds": ["type": "array", "items": ["type": "string"]],
                         "filePath": ["type": "string"]
                     ],
@@ -487,10 +551,11 @@ final class MCPServer {
             ],
             [
                 "name": "canvas_upsert_edges",
-                "description": "Add or update edges between nodes on the live canvas.",
+                "description": "Add or update edges between nodes on the active or named canvas tab.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
+                        "canvas": canvasParam,
                         "edges": ["type": "array", "items": ["type": "object", "properties": edgeProps, "required": ["id"]]],
                         "filePath": ["type": "string"]
                     ],
@@ -499,10 +564,11 @@ final class MCPServer {
             ],
             [
                 "name": "canvas_delete_edges",
-                "description": "Remove edges from the live canvas.",
+                "description": "Remove edges from the active or named canvas tab.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
+                        "canvas": canvasParam,
                         "edgeIds": ["type": "array", "items": ["type": "string"]],
                         "filePath": ["type": "string"]
                     ],
@@ -511,23 +577,26 @@ final class MCPServer {
             ],
             [
                 "name": "canvas_auto_layout",
-                "description": "Run built-in auto-layout (hierarchical, stateMachine, grid, force) live with smooth spring animation.",
+                "description": "Run built-in auto-layout (hierarchical, ladder, stateMachine, grid, force) respecting pinned nodes and excludeNodeIds.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
+                        "canvas": canvasParam,
                         "algorithm": ["type": "string", "enum": LayoutAlgorithm.allCases.map(\.rawValue)],
-                        "direction": ["type": "string", "enum": ["lr", "tb"]],
+                        "direction": ["type": "string", "enum": ["tb", "lr"]],
                         "nodeIds": ["type": "array", "items": ["type": "string"]],
+                        "excludeNodeIds": ["type": "array", "items": ["type": "string"]],
                         "filePath": ["type": "string"]
                     ]
                 ]
             ],
             [
                 "name": "canvas_focus_viewport",
-                "description": "Smoothly pan and zoom the user's canvas to spotlight specific nodes (or fitAll=true).",
+                "description": "Smoothly pan and zoom the canvas to spotlight specific nodes (or fitAll=true).",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
+                        "canvas": canvasParam,
                         "nodeIds": ["type": "array", "items": ["type": "string"]],
                         "fitAll": ["type": "boolean"],
                         "highlight": ["type": "boolean"]
@@ -540,6 +609,7 @@ final class MCPServer {
                 "inputSchema": [
                     "type": "object",
                     "properties": [
+                        "canvas": canvasParam,
                         "nodeIds": ["type": "array", "items": ["type": "string"]],
                         "edgeIds": ["type": "array", "items": ["type": "string"]]
                     ]
@@ -547,13 +617,15 @@ final class MCPServer {
             ],
             [
                 "name": "canvas_scan_repo",
-                "description": "Scan a local code repository using deep AST extraction and populate the live Blueprint canvas (top-to-bottom hierarchical layout) with module containers, file or symbol nodes, clickable file:line codeRefs, and conformance/usage/import edges.",
+                "description": "Scan a local code repository using deep AST extraction and open the generated blueprint (top-to-bottom layout) in a tab.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
+                        "canvas": canvasParam,
                         "path": ["type": "string", "description": "Absolute path to the repository directory"],
-                        "detailLevel": ["type": "string", "enum": ["files", "symbols"], "description": "'files' (default) shows files with AST outlines; 'symbols' promotes classes/structs/protocols/interfaces to first-class nodes"],
-                        "outFile": ["type": "string", "description": "Optional .canvas path to save the generated diagram"]
+                        "detailLevel": ["type": "string", "enum": ["files", "symbols"]],
+                        "outFile": ["type": "string"],
+                        "background": ["type": "boolean"]
                     ],
                     "required": ["path"]
                 ]
@@ -564,20 +636,21 @@ final class MCPServer {
                 "inputSchema": [
                     "type": "object",
                     "properties": [
-                        "path": ["type": "string", "description": "Path to the source file"],
-                        "language": ["type": "string", "description": "Optional language override (swift, typescript, javascript, python, rust, go)"]
+                        "path": ["type": "string"],
+                        "language": ["type": "string"]
                     ],
                     "required": ["path"]
                 ]
             ],
             [
                 "name": "canvas_export",
-                "description": "Export the active canvas to SVG, PNG (2x Retina), Mermaid, or strict JSON Canvas 1.0.",
+                "description": "Export the active or named canvas tab to SVG, PNG (2x Retina), Mermaid, or strict JSON Canvas 1.0.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
+                        "canvas": canvasParam,
                         "format": ["type": "string", "enum": ["svg", "png", "mermaid", "jsoncanvas"]],
-                        "outPath": ["type": "string", "description": "Destination file path (required for png)"],
+                        "outPath": ["type": "string"],
                         "filePath": ["type": "string"]
                     ],
                     "required": ["format"]
@@ -585,13 +658,25 @@ final class MCPServer {
             ],
             [
                 "name": "canvas_open_file",
-                "description": "Open a .canvas or .blueprint.json file in the running Blueprint app.",
+                "description": "Open a .canvas file in a new Blueprint tab (or focus it if already open). Set background=true to open without changing the user's active tab.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
-                        "filePath": ["type": "string"]
+                        "filePath": ["type": "string"],
+                        "background": ["type": "boolean"]
                     ],
                     "required": ["filePath"]
+                ]
+            ],
+            [
+                "name": "canvas_save_file",
+                "description": "Save the active or named canvas tab directly to disk.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "canvas": canvasParam,
+                        "filePath": ["type": "string", "description": "Optional destination path (defaults to the tab's bound file)"]
+                    ]
                 ]
             ]
         ]

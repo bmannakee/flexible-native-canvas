@@ -18,15 +18,54 @@ public struct InlineEditSession: Equatable {
 }
 
 @MainActor
-@Observable
-public final class AppState: BlueprintMetalViewDelegate {
+public final class CanvasSession: Identifiable {
+    public let id: String
     public let engine: GraphEngine
     public let camera: CameraController
+    public var fileURL: URL?
+    public var fileWatcher: FileWatcher?
+    public var selectedNodeIds: Set<String> = []
+    public var selectedEdgeIds: Set<String> = []
+    public var highlightedNodeIds: Set<String> = []
+    public var highlightedEdgeIds: Set<String> = []
+    public var isDirty: Bool = false
+
+    public init(id: String, document: CanvasDocument, fileURL: URL? = nil) {
+        self.id = id
+        self.engine = GraphEngine(document: document)
+        self.camera = CameraController(viewport: document.viewport)
+        self.fileURL = fileURL
+    }
+
+    public var title: String { engine.document.title }
+
+    public var isEmptyUntitled: Bool {
+        fileURL == nil && !isDirty && engine.document.nodes.isEmpty && engine.document.edges.isEmpty
+    }
+}
+
+@MainActor
+@Observable
+public final class AppState: BlueprintMetalViewDelegate {
+    public var tabs: [CanvasSession] = []
+    public var activeTabId: String
     public weak var metalView: BlueprintMetalView?
 
-    // UI State
+    private var nextTabCounter: Int = 1
+
+    public var activeTab: CanvasSession {
+        tabs.first(where: { $0.id == activeTabId }) ?? tabs[0]
+    }
+
+    public var engine: GraphEngine { activeTab.engine }
+    public var camera: CameraController { activeTab.camera }
+    public var currentFileURL: URL? {
+        get { activeTab.fileURL }
+        set { activeTab.fileURL = newValue }
+    }
+
+    // Observable UI Mirrors (kept synced with activeTab)
     public var documentTitle: String
-    public var currentFileURL: URL?
     public var theme: ThemeMode
     public var activeTool: CanvasTool = .select
     public var selectedNodeIds: Set<String> = []
@@ -52,7 +91,6 @@ public final class AppState: BlueprintMetalViewDelegate {
     private var agentPulseTask: Task<Void, Never>?
 
     private var ipcServer: IPCServer?
-    private var fileWatcher: FileWatcher?
 
     public init(initialFileURL: URL? = nil) {
         let initialDoc: CanvasDocument
@@ -62,17 +100,19 @@ public final class AppState: BlueprintMetalViewDelegate {
             initialDoc = DemoDocuments.engineArchitecture()
         }
 
-        self.engine = GraphEngine(document: initialDoc)
-        self.camera = CameraController(viewport: initialDoc.viewport)
+        let firstId = "tab-1"
+        self.nextTabCounter = 2
+        let firstTab = CanvasSession(id: firstId, document: initialDoc, fileURL: initialFileURL)
+        self.tabs = [firstTab]
+        self.activeTabId = firstId
         self.documentTitle = initialDoc.title
         self.theme = initialDoc.theme
-        self.currentFileURL = initialFileURL
         self.nodeCount = initialDoc.nodes.count
         self.edgeCount = initialDoc.edges.count
 
-        setupFileWatcher()
+        attachFileWatcher(to: firstTab)
         if let url = initialFileURL {
-            fileWatcher?.watch(url: url)
+            firstTab.fileWatcher?.watch(url: url)
         }
         startIPCServer()
     }
@@ -86,6 +126,125 @@ public final class AppState: BlueprintMetalViewDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
             self?.fitView(animated: false)
         }
+    }
+
+    // MARK: - Multi-Tab Lifecycle
+
+    @discardableResult
+    public func createTab(
+        document: CanvasDocument,
+        fileURL: URL? = nil,
+        focus: Bool = true
+    ) -> CanvasSession {
+        let id = "tab-\(nextTabCounter)"
+        nextTabCounter += 1
+        let tab = CanvasSession(id: id, document: document, fileURL: fileURL)
+        attachFileWatcher(to: tab)
+        if let url = fileURL {
+            tab.fileWatcher?.watch(url: url)
+        }
+        tabs.append(tab)
+        if focus {
+            switchToTab(id: tab.id)
+            fitView(animated: false)
+        } else {
+            revision += 1 // trigger tab bar refresh
+        }
+        return tab
+    }
+
+    public func switchToTab(id: String) {
+        guard id != activeTabId, let target = tabs.first(where: { $0.id == id }) else { return }
+        // Persist outgoing overlay state
+        let outgoing = activeTab
+        outgoing.selectedNodeIds = selectedNodeIds
+        outgoing.selectedEdgeIds = selectedEdgeIds
+        if let overlay = metalView?.renderer.overlay {
+            outgoing.highlightedNodeIds = overlay.highlightedNodeIds
+            outgoing.highlightedEdgeIds = overlay.highlightedEdgeIds
+        }
+
+        activeTabId = target.id
+        inlineEdit = nil
+
+        if let mv = metalView {
+            mv.renderer.switchSession(engine: target.engine, camera: target.camera)
+            mv.renderer.overlay.selectedNodeIds = target.selectedNodeIds
+            mv.renderer.overlay.selectedEdgeIds = target.selectedEdgeIds
+            mv.renderer.overlay.highlightedNodeIds = target.highlightedNodeIds
+            mv.renderer.overlay.highlightedEdgeIds = target.highlightedEdgeIds
+            if mv.bounds.width > 0 && mv.bounds.height > 0 {
+                target.camera.viewportSize = Point2D(x: Double(mv.bounds.width), y: Double(mv.bounds.height))
+            }
+            mv.requestRedraw()
+        }
+
+        selectedNodeIds = target.selectedNodeIds
+        selectedEdgeIds = target.selectedEdgeIds
+        isDirty = target.isDirty
+        zoomPercent = Int(round(target.camera.zoom * 100))
+        syncUIFromEngine(markDirty: false)
+    }
+
+    public func closeTab(id: String) {
+        guard let idx = tabs.firstIndex(where: { $0.id == id }) else { return }
+        if tabs.count == 1 {
+            // Reset single remaining tab to blank canvas
+            newBlankDocumentInCurrentTab()
+            return
+        }
+        let closing = tabs[idx]
+        closing.fileWatcher?.stop()
+        let wasActive = (closing.id == activeTabId)
+        tabs.remove(at: idx)
+        if wasActive {
+            let nextIdx = min(idx, tabs.count - 1)
+            let nextTab = tabs[nextIdx]
+            activeTabId = nextTab.id
+            if let mv = metalView {
+                mv.renderer.switchSession(engine: nextTab.engine, camera: nextTab.camera)
+                mv.renderer.overlay.selectedNodeIds = nextTab.selectedNodeIds
+                mv.renderer.overlay.selectedEdgeIds = nextTab.selectedEdgeIds
+                mv.renderer.overlay.highlightedNodeIds = nextTab.highlightedNodeIds
+                mv.renderer.overlay.highlightedEdgeIds = nextTab.highlightedEdgeIds
+                mv.requestRedraw()
+            }
+            selectedNodeIds = nextTab.selectedNodeIds
+            selectedEdgeIds = nextTab.selectedEdgeIds
+            isDirty = nextTab.isDirty
+            zoomPercent = Int(round(nextTab.camera.zoom * 100))
+            syncUIFromEngine(markDirty: false)
+        } else {
+            revision += 1
+        }
+    }
+
+    public func selectNextTab() {
+        guard tabs.count > 1, let idx = tabs.firstIndex(where: { $0.id == activeTabId }) else { return }
+        switchToTab(id: tabs[(idx + 1) % tabs.count].id)
+    }
+
+    public func selectPreviousTab() {
+        guard tabs.count > 1, let idx = tabs.firstIndex(where: { $0.id == activeTabId }) else { return }
+        switchToTab(id: tabs[(idx - 1 + tabs.count) % tabs.count].id)
+    }
+
+    public func selectTabAtIndex(_ zeroBased: Int) {
+        guard zeroBased >= 0 && zeroBased < tabs.count else { return }
+        switchToTab(id: tabs[zeroBased].id)
+    }
+
+    private func resolveTab(canvas selector: String?) -> CanvasSession? {
+        guard let sel = selector?.trimmingCharacters(in: .whitespacesAndNewlines), !sel.isEmpty else {
+            return activeTab
+        }
+        if let byId = tabs.first(where: { $0.id == sel }) { return byId }
+        let stdPath = URL(fileURLWithPath: sel).standardizedFileURL.path
+        if let byPath = tabs.first(where: { $0.fileURL?.standardizedFileURL.path == stdPath }) { return byPath }
+        if let byFilename = tabs.first(where: { $0.fileURL?.lastPathComponent == sel }) { return byFilename }
+        let lower = sel.lowercased()
+        if let byTitle = tabs.first(where: { $0.title.lowercased() == lower }) { return byTitle }
+        return nil
     }
 
     // MARK: - Live IPC Server (Unix Domain Socket)
@@ -109,92 +268,158 @@ public final class AppState: BlueprintMetalViewDelegate {
 
     private func handleIPCRequest(_ req: IPCRequest) -> IPCResponse {
         switch req.command {
-        case .ping:
-            return IPCResponse(id: req.id, ok: true, status: currentStatusInfo())
+        case .ping, .getStatus, .listTabs:
+            return IPCResponse(id: req.id, ok: true, tabId: activeTabId, status: currentStatusInfo())
 
-        case .getStatus:
-            return IPCResponse(id: req.id, ok: true, status: currentStatusInfo())
+        case .newTab:
+            let doc = CanvasDocument(title: req.title ?? "Untitled Blueprint", theme: theme)
+            let focus = !(req.background ?? false)
+            let tab = createTab(document: doc, fileURL: req.filePath.map { URL(fileURLWithPath: $0) }, focus: focus)
+            flashAgentActivity(req.sourceAgent ?? "Agent", detail: "new tab \(tab.id)")
+            return IPCResponse(id: req.id, ok: true, tabId: tab.id, status: currentStatusInfo())
+
+        case .closeTab:
+            guard let target = resolveTab(canvas: req.canvas) else {
+                return IPCResponse(id: req.id, ok: false, error: "Canvas tab not found: \(req.canvas ?? "")")
+            }
+            let closedId = target.id
+            closeTab(id: closedId)
+            return IPCResponse(id: req.id, ok: true, tabId: closedId, status: currentStatusInfo())
+
+        case .switchTab:
+            guard let target = resolveTab(canvas: req.canvas) else {
+                return IPCResponse(id: req.id, ok: false, error: "Canvas tab not found: \(req.canvas ?? "")")
+            }
+            switchToTab(id: target.id)
+            return IPCResponse(id: req.id, ok: true, tabId: target.id, status: currentStatusInfo())
 
         case .getDocument:
-            return IPCResponse(id: req.id, ok: true, document: engine.document)
+            guard let tab = resolveTab(canvas: req.canvas) else {
+                return IPCResponse(id: req.id, ok: false, error: "Canvas tab not found: \(req.canvas ?? "")")
+            }
+            return IPCResponse(id: req.id, ok: true, tabId: tab.id, document: tab.engine.document)
 
         case .applyBatch:
             guard let batch = req.batch else {
                 return IPCResponse(id: req.id, ok: false, error: "Missing batch payload")
             }
-            metalView?.renderer.captureCurrentRectsForTransition()
-            let res = engine.apply(batch)
-            if !res.touchedNodeIds.isEmpty {
-                metalView?.renderer.pulseNodes(res.touchedNodeIds)
+            guard let tab = resolveTab(canvas: req.canvas) else {
+                return IPCResponse(id: req.id, ok: false, error: "Canvas tab not found: \(req.canvas ?? "")")
             }
-            if let hlNodes = batch.highlightNodeIds {
-                metalView?.renderer.overlay.highlightedNodeIds = Set(hlNodes)
-                metalView?.renderer.pulseNodes(hlNodes)
+            let isFront = (tab.id == activeTabId)
+            if isFront { metalView?.renderer.captureCurrentRectsForTransition() }
+            let res = tab.engine.apply(batch)
+            tab.isDirty = true
+
+            if isFront {
+                if !res.touchedNodeIds.isEmpty { metalView?.renderer.pulseNodes(res.touchedNodeIds) }
+                if let hlNodes = batch.highlightNodeIds {
+                    metalView?.renderer.overlay.highlightedNodeIds = Set(hlNodes)
+                    metalView?.renderer.pulseNodes(hlNodes)
+                }
+                if let hlEdges = batch.highlightEdgeIds {
+                    metalView?.renderer.overlay.highlightedEdgeIds = Set(hlEdges)
+                }
+                syncUIFromEngine(markDirty: true)
+                if batch.fitView == true {
+                    fitView(animated: true)
+                } else if let focusIds = batch.focusNodeIds, !focusIds.isEmpty {
+                    focusNodes(focusIds, animated: true)
+                }
+                metalView?.requestRedraw()
+            } else {
+                if let hlNodes = batch.highlightNodeIds { tab.highlightedNodeIds = Set(hlNodes) }
+                if let hlEdges = batch.highlightEdgeIds { tab.highlightedEdgeIds = Set(hlEdges) }
+                if batch.fitView == true {
+                    tab.camera.fit(boundingBox: tab.engine.document.boundingBox(), animated: false)
+                }
+                revision += 1
             }
-            if let hlEdges = batch.highlightEdgeIds {
-                metalView?.renderer.overlay.highlightedEdgeIds = Set(hlEdges)
-            }
-            syncUIFromEngine(markDirty: true)
-            if batch.fitView == true {
-                fitView(animated: true)
-            } else if let focusIds = batch.focusNodeIds, !focusIds.isEmpty {
-                focusNodes(focusIds, animated: true)
-            }
-            autoSaveIfBound()
-            flashAgentActivity(batch.sourceAgent ?? req.sourceAgent ?? "Agent", detail: "+\(res.touchedNodeIds.count)n ~\(res.touchedEdgeIds.count)e")
-            metalView?.requestRedraw()
-            return IPCResponse(id: req.id, ok: true, status: currentStatusInfo(), mutation: res)
+
+            autoSaveIfBound(tab: tab)
+            let targetSuffix = isFront ? "" : " [\(tab.title)]"
+            flashAgentActivity(batch.sourceAgent ?? req.sourceAgent ?? "Agent", detail: "+\(res.touchedNodeIds.count)n ~\(res.touchedEdgeIds.count)e\(targetSuffix)")
+            return IPCResponse(id: req.id, ok: true, tabId: tab.id, status: currentStatusInfo(), mutation: res)
 
         case .autoLayout:
+            guard let tab = resolveTab(canvas: req.canvas) else {
+                return IPCResponse(id: req.id, ok: false, error: "Canvas tab not found: \(req.canvas ?? "")")
+            }
             let opts = req.layout ?? LayoutOptions()
-            runAutoLayout(options: opts, sourceLabel: req.sourceAgent ?? "Agent")
-            autoSaveIfBound()
-            return IPCResponse(id: req.id, ok: true, status: currentStatusInfo())
+            if tab.id == activeTabId {
+                runAutoLayout(options: opts, sourceLabel: req.sourceAgent ?? "Agent")
+            } else {
+                tab.engine.apply(BatchMutation(layout: opts))
+                tab.isDirty = true
+                revision += 1
+                flashAgentActivity(req.sourceAgent ?? "Agent", detail: "layout [\(tab.title)]")
+            }
+            autoSaveIfBound(tab: tab)
+            return IPCResponse(id: req.id, ok: true, tabId: tab.id, status: currentStatusInfo())
 
         case .focusNodes:
-            if req.fitView == true || (req.nodeIds?.isEmpty ?? true) {
-                fitView(animated: true)
-            } else if let ids = req.nodeIds {
-                focusNodes(ids, animated: true)
-                metalView?.renderer.pulseNodes(ids)
+            guard let tab = resolveTab(canvas: req.canvas) else {
+                return IPCResponse(id: req.id, ok: false, error: "Canvas tab not found: \(req.canvas ?? "")")
+            }
+            if tab.id == activeTabId {
+                if req.fitView == true || (req.nodeIds?.isEmpty ?? true) {
+                    fitView(animated: true)
+                } else if let ids = req.nodeIds {
+                    focusNodes(ids, animated: true)
+                    metalView?.renderer.pulseNodes(ids)
+                }
+            } else {
+                let box = (req.nodeIds?.isEmpty ?? true)
+                    ? tab.engine.document.boundingBox()
+                    : tab.engine.document.boundingBox(for: Set(req.nodeIds ?? []))
+                tab.camera.fit(boundingBox: box, animated: false)
             }
             flashAgentActivity(req.sourceAgent ?? "Agent", detail: "focus")
-            return IPCResponse(id: req.id, ok: true, status: currentStatusInfo())
+            return IPCResponse(id: req.id, ok: true, tabId: tab.id, status: currentStatusInfo())
 
         case .highlight:
+            guard let tab = resolveTab(canvas: req.canvas) else {
+                return IPCResponse(id: req.id, ok: false, error: "Canvas tab not found: \(req.canvas ?? "")")
+            }
             let nIds = Set(req.nodeIds ?? [])
             let eIds = Set(req.edgeIds ?? [])
-            metalView?.renderer.overlay.highlightedNodeIds = nIds
-            metalView?.renderer.overlay.highlightedEdgeIds = eIds
-            if !nIds.isEmpty {
-                metalView?.renderer.pulseNodes(Array(nIds))
+            tab.highlightedNodeIds = nIds
+            tab.highlightedEdgeIds = eIds
+            if tab.id == activeTabId {
+                metalView?.renderer.overlay.highlightedNodeIds = nIds
+                metalView?.renderer.overlay.highlightedEdgeIds = eIds
+                if !nIds.isEmpty { metalView?.renderer.pulseNodes(Array(nIds)) }
+                metalView?.requestRedraw()
             }
-            metalView?.requestRedraw()
             flashAgentActivity(req.sourceAgent ?? "Agent", detail: "highlight")
-            return IPCResponse(id: req.id, ok: true, status: currentStatusInfo())
+            return IPCResponse(id: req.id, ok: true, tabId: tab.id, status: currentStatusInfo())
 
         case .openFile:
             guard let path = req.filePath else {
                 return IPCResponse(id: req.id, ok: false, error: "Missing filePath")
             }
             let url = URL(fileURLWithPath: path)
+            let focus = !(req.background ?? false)
             do {
-                try openDocument(at: url)
-                NSApp.activate(ignoringOtherApps: true)
+                let tab = try openDocument(at: url, inNewTab: true, focus: focus)
+                if focus { NSApp.activate(ignoringOtherApps: true) }
                 flashAgentActivity(req.sourceAgent ?? "CLI", detail: "opened \(url.lastPathComponent)")
-                return IPCResponse(id: req.id, ok: true, status: currentStatusInfo())
+                return IPCResponse(id: req.id, ok: true, tabId: tab.id, status: currentStatusInfo())
             } catch {
                 return IPCResponse(id: req.id, ok: false, error: error.localizedDescription)
             }
 
         case .saveFile:
-            let targetURL = req.filePath.map { URL(fileURLWithPath: $0) } ?? currentFileURL
+            guard let tab = resolveTab(canvas: req.canvas) else {
+                return IPCResponse(id: req.id, ok: false, error: "Canvas tab not found: \(req.canvas ?? "")")
+            }
+            let targetURL = req.filePath.map { URL(fileURLWithPath: $0) } ?? tab.fileURL
             guard let url = targetURL else {
                 return IPCResponse(id: req.id, ok: false, error: "No file path specified or bound.")
             }
             do {
-                try saveDocument(to: url)
-                return IPCResponse(id: req.id, ok: true, status: currentStatusInfo())
+                try saveDocument(tab: tab, to: url)
+                return IPCResponse(id: req.id, ok: true, tabId: tab.id, status: currentStatusInfo())
             } catch {
                 return IPCResponse(id: req.id, ok: false, error: error.localizedDescription)
             }
@@ -206,22 +431,42 @@ public final class AppState: BlueprintMetalViewDelegate {
             do {
                 let opts = RepoScanOptions(detailLevel: req.detailLevel ?? .files, direction: .topToBottom)
                 let doc = try RepoAnalyzer.scan(directory: URL(fileURLWithPath: path), options: opts)
-                metalView?.renderer.captureCurrentRectsForTransition()
-                engine.replaceDocument(doc)
-                syncUIFromEngine(markDirty: true)
-                metalView?.renderer.pulseNodes(doc.nodes.map(\.id))
-                fitView(animated: true)
+                let focus = !(req.background ?? false)
+                let tab: CanvasSession
+                if let explicit = req.canvas, let existing = resolveTab(canvas: explicit) {
+                    existing.engine.replaceDocument(doc)
+                    existing.isDirty = true
+                    tab = existing
+                    if existing.id == activeTabId {
+                        syncUIFromEngine(markDirty: true)
+                        metalView?.renderer.pulseNodes(doc.nodes.map(\.id))
+                        fitView(animated: true)
+                    }
+                } else if activeTab.isEmptyUntitled {
+                    activeTab.engine.replaceDocument(doc)
+                    activeTab.isDirty = true
+                    tab = activeTab
+                    syncUIFromEngine(markDirty: true)
+                    metalView?.renderer.pulseNodes(doc.nodes.map(\.id))
+                    fitView(animated: true)
+                } else {
+                    tab = createTab(document: doc, focus: focus)
+                    if focus { metalView?.renderer.pulseNodes(doc.nodes.map(\.id)) }
+                }
                 flashAgentActivity(req.sourceAgent ?? "Agent", detail: "scanned \(URL(fileURLWithPath: path).lastPathComponent)")
-                return IPCResponse(id: req.id, ok: true, status: currentStatusInfo())
+                return IPCResponse(id: req.id, ok: true, tabId: tab.id, status: currentStatusInfo())
             } catch {
                 return IPCResponse(id: req.id, ok: false, error: error.localizedDescription)
             }
 
         case .exportDocument:
+            guard let tab = resolveTab(canvas: req.canvas) else {
+                return IPCResponse(id: req.id, ok: false, error: "Canvas tab not found: \(req.canvas ?? "")")
+            }
             let format = (req.exportFormat ?? "svg").lowercased()
             do {
-                let (textOut, savedPath) = try performExport(format: format, outPath: req.filePath)
-                return IPCResponse(id: req.id, ok: true, exportedText: textOut, exportedPath: savedPath)
+                let (textOut, savedPath) = try performExport(document: tab.engine.document, format: format, outPath: req.filePath)
+                return IPCResponse(id: req.id, ok: true, tabId: tab.id, exportedText: textOut, exportedPath: savedPath)
             } catch {
                 return IPCResponse(id: req.id, ok: false, error: error.localizedDescription)
             }
@@ -229,40 +474,62 @@ public final class AppState: BlueprintMetalViewDelegate {
     }
 
     private func currentStatusInfo() -> IPCStatusInfo {
-        IPCStatusInfo(
+        let tabInfos = tabs.map { t in
+            TabStatusInfo(
+                id: t.id,
+                title: t.engine.document.title,
+                filePath: t.fileURL?.path,
+                nodeCount: t.engine.document.nodes.count,
+                edgeCount: t.engine.document.edges.count,
+                revision: t.engine.revision,
+                isDirty: t.isDirty,
+                isActive: t.id == activeTabId
+            )
+        }
+        return IPCStatusInfo(
             running: true,
+            activeTabId: activeTabId,
             title: engine.document.title,
             filePath: currentFileURL?.path,
             nodeCount: engine.document.nodes.count,
             edgeCount: engine.document.edges.count,
             revision: engine.revision,
-            theme: engine.document.theme
+            theme: engine.document.theme,
+            tabs: tabInfos
         )
     }
 
-    // MARK: - Live File Watching
+    // MARK: - Per-Tab Live File Watching
 
-    private func setupFileWatcher() {
-        fileWatcher = FileWatcher { [weak self] url in
+    private func attachFileWatcher(to tab: CanvasSession) {
+        let tabId = tab.id
+        tab.fileWatcher = FileWatcher { [weak self] url in
             Task { @MainActor [weak self] in
-                self?.reloadFromDisk(url: url)
+                self?.reloadTabFromDisk(tabId: tabId, url: url)
             }
         }
     }
 
-    private func reloadFromDisk(url: URL) {
-        guard let loaded = try? CanvasDocument.load(from: url) else { return }
-        let oldIds = Dictionary(uniqueKeysWithValues: engine.document.nodes.map { ($0.id, $0) })
+    private func reloadTabFromDisk(tabId: String, url: URL) {
+        guard let tab = tabs.first(where: { $0.id == tabId }),
+              let loaded = try? CanvasDocument.load(from: url) else { return }
+        let oldIds = Dictionary(uniqueKeysWithValues: tab.engine.document.nodes.map { ($0.id, $0) })
         let changedIds = loaded.nodes.filter { oldIds[$0.id] != $0 }.map(\.id)
 
-        metalView?.renderer.captureCurrentRectsForTransition()
-        engine.replaceDocument(loaded, recordUndo: false)
-        syncUIFromEngine(markDirty: false)
-        if !changedIds.isEmpty {
-            metalView?.renderer.pulseNodes(changedIds)
+        let isFront = (tab.id == activeTabId)
+        if isFront { metalView?.renderer.captureCurrentRectsForTransition() }
+        tab.engine.replaceDocument(loaded, recordUndo: false)
+        tab.isDirty = false
+
+        if isFront {
+            syncUIFromEngine(markDirty: false)
+            isDirty = false
+            if !changedIds.isEmpty { metalView?.renderer.pulseNodes(changedIds) }
+            metalView?.requestRedraw()
+        } else {
+            revision += 1
         }
         flashAgentActivity("File Sync", detail: "reloaded \(url.lastPathComponent)")
-        metalView?.requestRedraw()
     }
 
     // MARK: - User Actions & Document Commands
@@ -394,6 +661,8 @@ public final class AppState: BlueprintMetalViewDelegate {
     public func selectNodes(_ ids: Set<String>) {
         selectedNodeIds = ids
         selectedEdgeIds = []
+        activeTab.selectedNodeIds = ids
+        activeTab.selectedEdgeIds = []
         metalView?.renderer.overlay.selectedNodeIds = ids
         metalView?.renderer.overlay.selectedEdgeIds = []
         metalView?.requestRedraw()
@@ -405,7 +674,7 @@ public final class AppState: BlueprintMetalViewDelegate {
         patchBuilder(&patch)
         engine.apply(BatchMutation(upsertNodes: [patch]))
         syncUIFromEngine(markDirty: true)
-        autoSaveIfBound()
+        autoSaveIfBound(tab: activeTab)
         metalView?.requestRedraw()
     }
 
@@ -415,13 +684,18 @@ public final class AppState: BlueprintMetalViewDelegate {
         patchBuilder(&patch)
         engine.apply(BatchMutation(upsertEdges: [patch]))
         syncUIFromEngine(markDirty: true)
-        autoSaveIfBound()
+        autoSaveIfBound(tab: activeTab)
         metalView?.requestRedraw()
     }
 
-    public func loadTemplate(_ doc: CanvasDocument) {
-        currentFileURL = nil
-        fileWatcher?.stop()
+    public func loadTemplate(_ doc: CanvasDocument, inNewTab: Bool = false) {
+        if inNewTab && !activeTab.isEmptyUntitled {
+            createTab(document: doc, focus: true)
+            return
+        }
+        activeTab.fileURL = nil
+        activeTab.fileWatcher?.stop()
+        activeTab.isDirty = false
         engine.replaceDocument(doc)
         selectedNodeIds = []
         selectedEdgeIds = []
@@ -429,41 +703,69 @@ public final class AppState: BlueprintMetalViewDelegate {
         metalView?.renderer.overlay.selectedEdgeIds = []
         metalView?.renderer.overlay.highlightedNodeIds = []
         syncUIFromEngine(markDirty: false)
+        isDirty = false
         fitView(animated: true)
     }
 
     // MARK: - File Open / Save / Export / Scan Repo
 
     public func newBlankDocument() {
-        loadTemplate(CanvasDocument(title: "Untitled Blueprint", theme: theme))
+        createTab(document: CanvasDocument(title: "Untitled Blueprint", theme: theme), focus: true)
+    }
+
+    private func newBlankDocumentInCurrentTab() {
+        loadTemplate(CanvasDocument(title: "Untitled Blueprint", theme: theme), inNewTab: false)
     }
 
     public func openFilePanel() {
         let panel = NSOpenPanel()
         panel.title = "Open Blueprint or JSON Canvas"
         panel.allowedContentTypes = [UTType.json, UTType(filenameExtension: "canvas") ?? .json]
-        panel.allowsMultipleSelection = false
-        if panel.runModal() == .OK, let url = panel.url {
-            try? openDocument(at: url)
+        panel.allowsMultipleSelection = true
+        if panel.runModal() == .OK {
+            for url in panel.urls {
+                _ = try? openDocument(at: url, inNewTab: true, focus: true)
+            }
         }
     }
 
-    public func openDocument(at url: URL) throws {
-        let loaded = try CanvasDocument.load(from: url)
-        currentFileURL = url
-        engine.replaceDocument(loaded, recordUndo: false)
-        fileWatcher?.watch(url: url)
-        selectedNodeIds = []
-        selectedEdgeIds = []
-        metalView?.renderer.overlay.selectedNodeIds = []
-        metalView?.renderer.overlay.selectedEdgeIds = []
-        syncUIFromEngine(markDirty: false)
-        fitView(animated: false)
+    @discardableResult
+    public func openDocument(at url: URL, inNewTab: Bool = true, focus: Bool = true) throws -> CanvasSession {
+        let stdURL = url.standardizedFileURL
+        // If already open in a tab, reuse & focus it instead of opening duplicates
+        if let existing = tabs.first(where: { $0.fileURL?.standardizedFileURL == stdURL }) {
+            if focus { switchToTab(id: existing.id) }
+            return existing
+        }
+
+        let loaded = try CanvasDocument.load(from: stdURL)
+        if inNewTab && !activeTab.isEmptyUntitled {
+            return createTab(document: loaded, fileURL: stdURL, focus: focus)
+        }
+
+        // Reuse current blank tab
+        let tab = activeTab
+        tab.fileURL = stdURL
+        tab.engine.replaceDocument(loaded, recordUndo: false)
+        tab.fileWatcher?.watch(url: stdURL)
+        tab.selectedNodeIds = []
+        tab.selectedEdgeIds = []
+        tab.isDirty = false
+        if tab.id == activeTabId {
+            selectedNodeIds = []
+            selectedEdgeIds = []
+            metalView?.renderer.overlay.selectedNodeIds = []
+            metalView?.renderer.overlay.selectedEdgeIds = []
+            syncUIFromEngine(markDirty: false)
+            isDirty = false
+            fitView(animated: false)
+        }
+        return tab
     }
 
     public func saveDocument() {
         if let url = currentFileURL {
-            try? saveDocument(to: url)
+            try? saveDocument(tab: activeTab, to: url)
         } else {
             saveDocumentAsPanel()
         }
@@ -474,16 +776,20 @@ public final class AppState: BlueprintMetalViewDelegate {
         panel.title = "Save Blueprint Canvas"
         panel.nameFieldStringValue = "\(documentTitle.lowercased().replacingOccurrences(of: " ", with: "-")).canvas"
         if panel.runModal() == .OK, let url = panel.url {
-            try? saveDocument(to: url)
+            try? saveDocument(tab: activeTab, to: url)
         }
     }
 
-    public func saveDocument(to url: URL) throws {
-        fileWatcher?.suppressBriefly(seconds: 0.5)
-        try engine.document.save(to: url)
-        currentFileURL = url
-        fileWatcher?.watch(url: url)
-        isDirty = false
+    public func saveDocument(tab: CanvasSession, to url: URL) throws {
+        tab.fileWatcher?.suppressBriefly(seconds: 0.5)
+        try tab.engine.document.save(to: url)
+        tab.fileURL = url
+        tab.fileWatcher?.watch(url: url)
+        tab.isDirty = false
+        if tab.id == activeTabId {
+            isDirty = false
+            revision += 1
+        }
     }
 
     public func scanRepoPanel(detailLevel: RepoDetailLevel = .files) {
@@ -497,7 +803,7 @@ public final class AppState: BlueprintMetalViewDelegate {
         if panel.runModal() == .OK, let url = panel.url {
             let opts = RepoScanOptions(detailLevel: detailLevel, direction: .topToBottom)
             if let doc = try? RepoAnalyzer.scan(directory: url, options: opts) {
-                loadTemplate(doc)
+                loadTemplate(doc, inNewTab: true)
                 flashAgentActivity("Repo AST", detail: "\(doc.nodes.count)n · \(doc.edges.count)e")
             }
         }
@@ -515,36 +821,36 @@ public final class AppState: BlueprintMetalViewDelegate {
         panel.title = "Export as \(format.uppercased())"
         panel.nameFieldStringValue = "\(documentTitle.lowercased().replacingOccurrences(of: " ", with: "-")).\(ext)"
         if panel.runModal() == .OK, let url = panel.url {
-            _ = try? performExport(format: format, outPath: url.path)
+            _ = try? performExport(document: engine.document, format: format, outPath: url.path)
             flashAgentActivity("Export", detail: url.lastPathComponent)
         }
     }
 
-    public func performExport(format: String, outPath: String?) throws -> (String?, String?) {
+    public func performExport(document: CanvasDocument, format: String, outPath: String?) throws -> (String?, String?) {
         switch format {
         case "svg":
-            let svg = SVGExporter.export(engine.document)
+            let svg = SVGExporter.export(document)
             if let p = outPath {
                 try svg.write(toFile: p, atomically: true, encoding: .utf8)
                 return (nil, p)
             }
             return (svg, nil)
         case "mermaid", "mmd":
-            let mmd = MermaidExporter.export(engine.document)
+            let mmd = MermaidExporter.export(document)
             if let p = outPath {
                 try mmd.write(toFile: p, atomically: true, encoding: .utf8)
                 return (nil, p)
             }
             return (mmd, nil)
         case "jsoncanvas", "canvas":
-            let data = try JSONCanvasExporter.export(engine.document)
+            let data = try JSONCanvasExporter.export(document)
             if let p = outPath {
                 try data.write(to: URL(fileURLWithPath: p), options: .atomic)
                 return (nil, p)
             }
             return (String(data: data, encoding: .utf8), nil)
         case "png":
-            let data = try PNGExporter.export(engine.document)
+            let data = try PNGExporter.export(document)
             if let p = outPath {
                 try data.write(to: URL(fileURLWithPath: p), options: .atomic)
                 return (nil, p)
@@ -555,7 +861,6 @@ public final class AppState: BlueprintMetalViewDelegate {
         }
     }
 
-    /// Opens a node's `CodeReference` in Cursor / VS Code / Zed / Xcode / default macOS app.
     public func openCodeReference(_ ref: CodeReference) {
         let resolvedPath: String
         if ref.path.hasPrefix("/") {
@@ -567,8 +872,6 @@ public final class AppState: BlueprintMetalViewDelegate {
         }
 
         let targetArg = ref.line.map { "\(resolvedPath):\($0)" } ?? resolvedPath
-
-        // Try developer editors cleanly (Cursor, VS Code, Zed) before falling back to NSWorkspace
         let cliEditors = [
             "/usr/local/bin/cursor", "/opt/homebrew/bin/cursor",
             "/usr/local/bin/code", "/opt/homebrew/bin/code",
@@ -584,8 +887,7 @@ public final class AppState: BlueprintMetalViewDelegate {
             }
         }
 
-        let url = URL(fileURLWithPath: resolvedPath)
-        NSWorkspace.shared.open(url)
+        NSWorkspace.shared.open(URL(fileURLWithPath: resolvedPath))
         flashAgentActivity("Opened", detail: ref.displayBadge)
     }
 
@@ -610,7 +912,7 @@ public final class AppState: BlueprintMetalViewDelegate {
         }
         inlineEdit = nil
         syncUIFromEngine(markDirty: true)
-        autoSaveIfBound()
+        autoSaveIfBound(tab: activeTab)
         metalView?.requestRedraw()
     }
 
@@ -623,11 +925,13 @@ public final class AppState: BlueprintMetalViewDelegate {
     public func canvasSelectionChanged(nodeIds: Set<String>, edgeIds: Set<String>) {
         selectedNodeIds = nodeIds
         selectedEdgeIds = edgeIds
+        activeTab.selectedNodeIds = nodeIds
+        activeTab.selectedEdgeIds = edgeIds
     }
 
     public func canvasDocumentDidMutate() {
         syncUIFromEngine(markDirty: true)
-        autoSaveIfBound()
+        autoSaveIfBound(tab: activeTab)
     }
 
     public func canvasViewportChanged(center: Point2D, zoom: Double, cursorWorld: Point2D) {
@@ -676,13 +980,16 @@ public final class AppState: BlueprintMetalViewDelegate {
         theme = engine.document.theme
         nodeCount = engine.document.nodes.count
         edgeCount = engine.document.edges.count
-        revision = engine.revision
-        if markDirty { isDirty = true }
+        revision = engine.revision + tabs.count
+        if markDirty {
+            activeTab.isDirty = true
+            isDirty = true
+        }
     }
 
-    private func autoSaveIfBound() {
-        guard let url = currentFileURL else { return }
-        try? saveDocument(to: url)
+    private func autoSaveIfBound(tab: CanvasSession) {
+        guard let url = tab.fileURL else { return }
+        try? saveDocument(tab: tab, to: url)
     }
 
     private func flashAgentActivity(_ source: String, detail: String) {

@@ -35,12 +35,21 @@ struct BlueprintDesktopApp: App {
         .defaultSize(width: 1440, height: 900)
         .commands {
             CommandGroup(replacing: .newItem) {
+                Button("New Canvas Tab") { appState.newBlankDocument() }
+                    .keyboardShortcut("t", modifiers: [.command])
                 Button("New Blank Blueprint") { appState.newBlankDocument() }
                     .keyboardShortcut("n", modifiers: [.command])
                 Button("Open Canvas…") { appState.openFilePanel() }
                     .keyboardShortcut("o", modifiers: [.command])
                 Button("Scan Code Repository…") { appState.scanRepoPanel() }
                     .keyboardShortcut("o", modifiers: [.command, .shift])
+                Divider()
+                Button("Close Tab") { appState.closeTab(id: appState.activeTabId) }
+                    .keyboardShortcut("w", modifiers: [.command])
+                Button("Next Tab") { appState.selectNextTab() }
+                    .keyboardShortcut("]", modifiers: [.command, .shift])
+                Button("Previous Tab") { appState.selectPreviousTab() }
+                    .keyboardShortcut("[", modifiers: [.command, .shift])
                 Divider()
                 Button("Save") { appState.saveDocument() }
                     .keyboardShortcut("s", modifiers: [.command])
@@ -77,6 +86,9 @@ struct BlueprintDesktopApp: App {
                     appState.runAutoLayout(options: LayoutOptions(algorithm: .hierarchical, direction: .topToBottom))
                 }
                 .keyboardShortcut("l", modifiers: [.command])
+                Button("Auto-Layout (Decision Ladder)") {
+                    appState.runAutoLayout(options: LayoutOptions(algorithm: .ladder, direction: .topToBottom))
+                }
                 Button("Auto-Layout (Hierarchical Left → Right)") {
                     appState.runAutoLayout(options: LayoutOptions(algorithm: .hierarchical, direction: .leftToRight))
                 }

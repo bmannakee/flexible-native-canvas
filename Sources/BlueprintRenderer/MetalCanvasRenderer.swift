@@ -87,10 +87,20 @@ public final class MetalCanvasRenderer: NSObject, MTKViewDelegate {
     private let textPipeline: MTLRenderPipelineState
     private let textCache: TextTextureCache
 
-    public let engine: GraphEngine
-    public let camera: CameraController
+    public var engine: GraphEngine
+    public var camera: CameraController
     public var overlay = CanvasInteractionOverlay()
     public var onTelemetry: ((RenderTelemetry) -> Void)?
+
+    /// Swaps the active document engine & camera instantaneously when switching canvas tabs.
+    public func switchSession(engine: GraphEngine, camera: CameraController) {
+        self.engine = engine
+        self.camera = camera
+        self.nodePulseStart.removeAll()
+        self.animatedRects.removeAll()
+        self.isInterpolatingNodes = false
+        self.overlay = CanvasInteractionOverlay()
+    }
 
     // Live agent touch pulse timestamps (nodeId -> expiration time)
     private var nodePulseStart: [String: CFTimeInterval] = [:]
@@ -255,12 +265,15 @@ public final class MetalCanvasRenderer: NSObject, MTKViewDelegate {
         drawNodesBatch(enc: enc, nodes: containerNodes, uniforms: &uniforms, theme: doc.theme, now: frameStart)
         drawNodeTextQuads(enc: enc, nodes: containerNodes, uniforms: &uniforms, theme: doc.theme, backingScale: scale)
 
-        // Pass 3: Edges + Arrowheads + Edge Label Pills
-        let visibleEdgeCount = drawEdgesPass(enc: enc, doc: doc, uniforms: &uniforms, visibleWorld: visibleWorld, palette: palette, backingScale: scale)
+        // Pass 3: Edge lines & arrowheads (labels deferred to Pass 4 above leaf nodes!)
+        let (visibleEdgeCount, deferredEdgeLabels) = drawEdgesPass(enc: enc, doc: doc, uniforms: &uniforms, visibleWorld: visibleWorld, palette: palette)
 
-        // Pass 2b: Foreground Leaf Nodes + Crisp CoreText Cards
+        // Pass 2b: Foreground Leaf Nodes + Crisp CoreText Cards (including state circle captions!)
         drawNodesBatch(enc: enc, nodes: leafNodes, uniforms: &uniforms, theme: doc.theme, now: frameStart)
         drawNodeTextQuads(enc: enc, nodes: leafNodes, uniforms: &uniforms, theme: doc.theme, backingScale: scale)
+
+        // Pass 4: Edge Label Pills on top of leaf nodes so labels are never hidden
+        drawEdgeLabelsPass(enc: enc, labels: deferredEdgeLabels, uniforms: &uniforms, theme: doc.theme, backingScale: scale)
 
         // Pass 5: Interactive Overlays (Alignment Guides, Ports, Resize Handles, Draft Edge, Marquee)
         drawOverlaysPass(enc: enc, doc: doc, uniforms: &uniforms, palette: palette)
@@ -357,16 +370,33 @@ public final class MetalCanvasRenderer: NSObject, MTKViewDelegate {
         enc.setVertexBytes(&uniforms, length: MemoryLayout<FrameUniforms>.stride, index: 0)
 
         for n in nodes {
-            guard let cached = textCache.textureForNode(n, theme: theme, backingScale: backingScale) else { continue }
             let r = visualRect(for: n)
-            var q = TextQuadUniformGPU(
-                worldRect: SIMD4(Float(r.x), Float(r.y), Float(r.width), Float(r.height)),
-                opacity: textAlpha
-            )
-            enc.setVertexBytes(&q, length: MemoryLayout<TextQuadUniformGPU>.stride, index: 1)
-            enc.setFragmentTexture(cached.texture, index: 0)
-            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
+            if let cached = textCache.textureForNode(n, theme: theme, backingScale: backingScale) {
+                var q = TextQuadUniformGPU(
+                    worldRect: SIMD4(Float(r.x), Float(r.y), Float(r.width), Float(r.height)),
+                    opacity: textAlpha
+                )
+                enc.setVertexBytes(&q, length: MemoryLayout<TextQuadUniformGPU>.stride, index: 1)
+                enc.setFragmentTexture(cached.texture, index: 0)
+                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
+            } else if let cap = textCache.textureForStateCaption(n, theme: theme, backingScale: backingScale) {
+                let capX = r.midX - cap.worldWidth * 0.5
+                let capY = r.maxY + 6.0
+                var q = TextQuadUniformGPU(
+                    worldRect: SIMD4(Float(capX), Float(capY), Float(cap.worldWidth), Float(cap.worldHeight)),
+                    opacity: textAlpha
+                )
+                enc.setVertexBytes(&q, length: MemoryLayout<TextQuadUniformGPU>.stride, index: 1)
+                enc.setFragmentTexture(cap.texture, index: 0)
+                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
+            }
         }
+    }
+
+    private struct DeferredEdgeLabel {
+        let edge: CanvasEdge
+        let pos: Point2D
+        let color: RGBAColor
     }
 
     private func drawEdgesPass(
@@ -374,12 +404,11 @@ public final class MetalCanvasRenderer: NSObject, MTKViewDelegate {
         doc: CanvasDocument,
         uniforms: inout FrameUniforms,
         visibleWorld: Rect2D,
-        palette: BlueprintPalette,
-        backingScale: CGFloat
-    ) -> Int {
+        palette: BlueprintPalette
+    ) -> (Int, [DeferredEdgeLabel]) {
         var segs: [EdgeSegInstanceGPU] = []
         var arrowVerts: [FlatVertexGPU] = []
-        var labelsToDraw: [(edge: CanvasEdge, pos: Point2D, color: RGBAColor)] = []
+        var labelsToDraw: [DeferredEdgeLabel] = []
         var visibleCount = 0
 
         for edge in doc.edges {
@@ -443,7 +472,7 @@ public final class MetalCanvasRenderer: NSObject, MTKViewDelegate {
             }
 
             if let lbl = edge.label, !lbl.isEmpty {
-                labelsToDraw.append((edge, routed.labelPosition, baseColor))
+                labelsToDraw.append(DeferredEdgeLabel(edge: edge, pos: routed.labelPosition, color: baseColor))
             }
         }
 
@@ -484,35 +513,42 @@ public final class MetalCanvasRenderer: NSObject, MTKViewDelegate {
             }
         }
 
-        if camera.zoom > 0.22 && !labelsToDraw.isEmpty {
-            enc.setRenderPipelineState(textPipeline)
-            enc.setVertexBytes(&uniforms, length: MemoryLayout<FrameUniforms>.stride, index: 0)
-            for item in labelsToDraw {
-                guard let lbl = item.edge.label,
-                      let cached = textCache.textureForEdgeLabel(
-                        edgeId: item.edge.id,
-                        label: lbl,
-                        accent: item.color,
-                        theme: doc.theme,
-                        backingScale: backingScale
-                      )
-                else { continue }
-                var q = TextQuadUniformGPU(
-                    worldRect: SIMD4(
-                        Float(item.pos.x - cached.worldWidth * 0.5),
-                        Float(item.pos.y - cached.worldHeight * 0.5),
-                        Float(cached.worldWidth),
-                        Float(cached.worldHeight)
-                    ),
-                    opacity: 1.0
-                )
-                enc.setVertexBytes(&q, length: MemoryLayout<TextQuadUniformGPU>.stride, index: 1)
-                enc.setFragmentTexture(cached.texture, index: 0)
-                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
-            }
-        }
+        return (visibleCount, labelsToDraw)
+    }
 
-        return visibleCount
+    private func drawEdgeLabelsPass(
+        enc: MTLRenderCommandEncoder,
+        labels: [DeferredEdgeLabel],
+        uniforms: inout FrameUniforms,
+        theme: ThemeMode,
+        backingScale: CGFloat
+    ) {
+        guard camera.zoom > 0.22 && !labels.isEmpty else { return }
+        enc.setRenderPipelineState(textPipeline)
+        enc.setVertexBytes(&uniforms, length: MemoryLayout<FrameUniforms>.stride, index: 0)
+        for item in labels {
+            guard let lbl = item.edge.label,
+                  let cached = textCache.textureForEdgeLabel(
+                    edgeId: item.edge.id,
+                    label: lbl,
+                    accent: item.color,
+                    theme: theme,
+                    backingScale: backingScale
+                  )
+            else { continue }
+            var q = TextQuadUniformGPU(
+                worldRect: SIMD4(
+                    Float(item.pos.x - cached.worldWidth * 0.5),
+                    Float(item.pos.y - cached.worldHeight * 0.5),
+                    Float(cached.worldWidth),
+                    Float(cached.worldHeight)
+                ),
+                opacity: 1.0
+            )
+            enc.setVertexBytes(&q, length: MemoryLayout<TextQuadUniformGPU>.stride, index: 1)
+            enc.setFragmentTexture(cached.texture, index: 0)
+            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
+        }
     }
 
     private func drawOverlaysPass(

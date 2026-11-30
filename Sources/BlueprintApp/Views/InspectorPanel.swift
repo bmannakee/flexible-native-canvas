@@ -193,8 +193,19 @@ struct InspectorPanel: View {
             }
         }
 
-        // Geometry Readout
+        // Geometry Readout & Pin Toggle
         Divider().overlay(c.border)
+        Toggle(isOn: Binding(
+            get: { node.pinned },
+            set: { p in appState.updateSelectedNode { $0.pinned = p } }
+        )) {
+            Text("Pin Position (Freeze in Auto-Layout)")
+                .font(.system(size: 10.5, design: .monospaced))
+                .foregroundStyle(c.textPrimary)
+        }
+        .toggleStyle(.switch)
+        .controlSize(.small)
+
         HStack {
             Text("X:\(Int(node.x)) Y:\(Int(node.y))")
             Spacer()

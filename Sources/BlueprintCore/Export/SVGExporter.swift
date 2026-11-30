@@ -1,15 +1,23 @@
 import Foundation
 
 public enum SVGExporter {
-    public static func export(_ document: CanvasDocument, padding: Double = 60, includeGrid: Bool = true) -> String {
+    public static func export(_ document: CanvasDocument, padding: Double = 68, includeGrid: Bool = true) -> String {
         let palette = BlueprintPalette.palette(for: document.theme)
         let routed = EdgeRouter.routeAll(nodes: document.nodes, edges: document.edges)
-        let bbox = document.boundingBox() ?? Rect2D(x: 0, y: 0, width: 800, height: 600)
+        let bbox = expandedBoundingBox(document: document, routed: routed)
 
         let vx = floor(bbox.minX - padding)
         let vy = floor(bbox.minY - padding)
         let vw = ceil(bbox.width + padding * 2)
         let vh = ceil(bbox.height + padding * 2)
+
+        let containers = document.nodes.filter { $0.kind.isContainer }.sorted { $0.zIndex < $1.zIndex }
+        let leaves = document.nodes.filter { !$0.kind.isContainer }.sorted { $0.zIndex < $1.zIndex }
+
+        var clipDefs = ""
+        for node in leaves where node.shape != .circle && node.shape != .doubleCircle {
+            clipDefs += "\n    <clipPath id=\"clip-\(safeAttrId(node.id))\"><rect x=\"\(fmt(node.x + 2))\" y=\"\(fmt(node.y + 2))\" width=\"\(fmt(max(4, node.width - 4)))\" height=\"\(fmt(max(4, node.height - 4)))\" rx=\"3\"/></clipPath>"
+        }
 
         var svg = """
         <?xml version="1.0" encoding="UTF-8"?>
@@ -21,7 +29,7 @@ public enum SVGExporter {
             <pattern id="bp-major" width="100" height="100" patternUnits="userSpaceOnUse">
               <rect width="100" height="100" fill="url(#bp-minor)"/>
               <path d="M 100 0 L 0 0 0 100" fill="none" stroke="\(palette.gridMajor.cssRGBA)" stroke-width="0.75"/>
-            </pattern>
+            </pattern>\(clipDefs)
           </defs>
           <rect x="\(fmt(vx))" y="\(fmt(vy))" width="\(fmt(vw))" height="\(fmt(vh))" fill="\(palette.canvasBackground.hexString)"/>
         """
@@ -30,31 +38,54 @@ public enum SVGExporter {
             svg += "\n  <rect x=\"\(fmt(vx))\" y=\"\(fmt(vy))\" width=\"\(fmt(vw))\" height=\"\(fmt(vh))\" fill=\"url(#bp-major)\"/>"
         }
 
-        // Order: containers first, then edges, then leaf nodes
-        let containers = document.nodes.filter { $0.kind.isContainer }.sorted { $0.zIndex < $1.zIndex }
-        let leaves = document.nodes.filter { !$0.kind.isContainer }.sorted { $0.zIndex < $1.zIndex }
-
+        // Pass 1: Containers
         svg += "\n  <g id=\"containers\">"
         for node in containers {
             svg += renderNodeSVG(node, theme: document.theme, palette: palette)
         }
         svg += "\n  </g>"
 
+        // Pass 2: Edge paths & arrowheads
         svg += "\n  <g id=\"edges\">"
         for edge in document.edges {
             guard let r = routed[edge.id] else { continue }
-            svg += renderEdgeSVG(edge, routed: r, theme: document.theme, palette: palette)
+            svg += renderEdgePathSVG(edge, routed: r, theme: document.theme)
         }
         svg += "\n  </g>"
 
+        // Pass 3: Leaf nodes
         svg += "\n  <g id=\"nodes\">"
         for node in leaves {
             svg += renderNodeSVG(node, theme: document.theme, palette: palette)
         }
         svg += "\n  </g>"
 
+        // Pass 4: Edge labels rendered above leaf nodes so labels are never occluded
+        svg += "\n  <g id=\"edge-labels\">"
+        for edge in document.edges {
+            guard let r = routed[edge.id] else { continue }
+            svg += renderEdgeLabelSVG(edge, routed: r, theme: document.theme, palette: palette)
+        }
+        svg += "\n  </g>"
+
         svg += "\n</svg>\n"
         return svg
+    }
+
+    private static func expandedBoundingBox(document: CanvasDocument, routed: [String: RoutedEdge]) -> Rect2D {
+        var box = document.boundingBox() ?? Rect2D(x: 0, y: 0, width: 800, height: 600)
+        for n in document.nodes where (n.shape == .circle || n.shape == .doubleCircle) && !n.title.isEmpty {
+            let capW = max(60.0, Double(n.title.count) * 7.0 + 16.0)
+            let capH = (n.subtitle?.isEmpty == false) ? 36.0 : 22.0
+            box = box.union(Rect2D(x: n.center.x - capW * 0.5, y: n.y + n.height + 4, width: capW, height: capH))
+        }
+        for r in routed.values {
+            for pt in r.points {
+                box = box.union(Rect2D(x: pt.x - 10, y: pt.y - 10, width: 20, height: 20))
+            }
+            box = box.union(Rect2D(x: r.labelPosition.x - 40, y: r.labelPosition.y - 14, width: 80, height: 28))
+        }
+        return box
     }
 
     private static func renderNodeSVG(_ node: CanvasNode, theme: ThemeMode, palette: BlueprintPalette) -> String {
@@ -70,10 +101,10 @@ public enum SVGExporter {
                   <rect x="\(fmt(x))" y="\(fmt(y))" width="\(fmt(w))" height="\(fmt(h))" rx="4" fill="\(fill.cssRGBA)" stroke="\(accent.withAlpha(0.55).cssRGBA)" stroke-width="1.25" stroke-dasharray="6 4"/>
                   <rect x="\(fmt(x))" y="\(fmt(y))" width="\(fmt(w))" height="32" rx="4" fill="\(accent.withAlpha(0.14).cssRGBA)"/>
                   <line x1="\(fmt(x))" y1="\(fmt(y + 32))" x2="\(fmt(x + w))" y2="\(fmt(y + 32))" stroke="\(accent.withAlpha(0.35).cssRGBA)" stroke-width="1"/>
-                  <text x="\(fmt(x + 12))" y="\(fmt(y + 20))" fill="\(accent.hexString)" font-family="SF Mono, Menlo, monospace" font-size="11.5" font-weight="600">\(esc(node.title.uppercased()))</text>
+                  <text x="\(fmt(x + 12))" y="\(fmt(y + 20))" fill="\(accent.hexString)" font-family="SF Mono, Menlo, monospace" font-size="11.5" font-weight="600">\(esc(truncate(node.title.uppercased(), maxWidth: w - 90, charWidth: 7.2)))</text>
             """
             if let sub = node.subtitle, !sub.isEmpty {
-                out += "\n      <text x=\"\(fmt(x + w - 12))\" y=\"\(fmt(y + 20))\" text-anchor=\"end\" fill=\"\(palette.textMuted.hexString)\" font-family=\"SF Mono, Menlo, monospace\" font-size=\"10\">\(esc(sub))</text>"
+                out += "\n      <text x=\"\(fmt(x + w - 12))\" y=\"\(fmt(y + 20))\" text-anchor=\"end\" fill=\"\(palette.textMuted.hexString)\" font-family=\"SF Mono, Menlo, monospace\" font-size=\"10\">\(esc(truncate(sub, maxWidth: w * 0.45, charWidth: 6.2)))</text>"
             }
             out += "\n    </g>"
             return out
@@ -82,27 +113,33 @@ public enum SVGExporter {
             let rx: Double = node.shape == .rounded ? 8 : 3
             out += "\n      <rect x=\"\(fmt(x))\" y=\"\(fmt(y))\" width=\"\(fmt(w))\" height=\"\(fmt(h))\" rx=\"\(fmt(rx))\" fill=\"\(fill.cssRGBA)\" stroke=\"\(accent.withAlpha(0.75).cssRGBA)\" stroke-width=\"1.4\"/>"
             if node.shape == .blueprint {
-                // Crisp left accent bar + corner ticks
                 out += "\n      <rect x=\"\(fmt(x))\" y=\"\(fmt(y))\" width=\"3.5\" height=\"\(fmt(h))\" rx=\"1.5\" fill=\"\(accent.hexString)\"/>"
             }
+
         case .pill:
             let r = min(w, h) * 0.5
             out += "\n      <rect x=\"\(fmt(x))\" y=\"\(fmt(y))\" width=\"\(fmt(w))\" height=\"\(fmt(h))\" rx=\"\(fmt(r))\" fill=\"\(fill.cssRGBA)\" stroke=\"\(accent.hexString)\" stroke-width=\"1.6\"/>"
+
         case .diamond:
             let cx = x + w * 0.5, cy = y + h * 0.5
             let pts = "\(fmt(cx)),\(fmt(y)) \(fmt(x + w)),\(fmt(cy)) \(fmt(cx)),\(fmt(y + h)) \(fmt(x)),\(fmt(cy))"
             out += "\n      <polygon points=\"\(pts)\" fill=\"\(fill.cssRGBA)\" stroke=\"\(accent.hexString)\" stroke-width=\"1.6\"/>"
+
         case .circle:
             let r = min(w, h) * 0.45
             out += "\n      <circle cx=\"\(fmt(x + w * 0.5))\" cy=\"\(fmt(y + h * 0.5))\" r=\"\(fmt(r))\" fill=\"\(accent.hexString)\" stroke=\"\(accent.hexString)\" stroke-width=\"1.5\"/>"
+            out += renderStateCircleCaptionSVG(node: node, accent: accent, palette: palette)
             out += "\n    </g>"
             return out
+
         case .doubleCircle:
             let r = min(w, h) * 0.46
             out += "\n      <circle cx=\"\(fmt(x + w * 0.5))\" cy=\"\(fmt(y + h * 0.5))\" r=\"\(fmt(r))\" fill=\"\(fill.cssRGBA)\" stroke=\"\(accent.hexString)\" stroke-width=\"1.8\"/>"
             out += "\n      <circle cx=\"\(fmt(x + w * 0.5))\" cy=\"\(fmt(y + h * 0.5))\" r=\"\(fmt(r * 0.6))\" fill=\"\(accent.hexString)\"/>"
+            out += renderStateCircleCaptionSVG(node: node, accent: accent, palette: palette)
             out += "\n    </g>"
             return out
+
         case .cylinder:
             let ry = min(14.0, h * 0.16)
             out += """
@@ -112,37 +149,72 @@ public enum SVGExporter {
             """
         }
 
-        // Typography inside non-container nodes
+        // Clipped typography inside non-container nodes
+        out += "\n      <g clip-path=\"url(#clip-\(safeAttrId(node.id)))\">"
         if node.shape == .diamond || node.shape == .pill {
-            let cy = y + h * 0.5 + 4
-            out += "\n      <text x=\"\(fmt(x + w * 0.5))\" y=\"\(fmt(cy))\" text-anchor=\"middle\" fill=\"\(palette.textPrimary.hexString)\" font-family=\"SF Mono, Menlo, monospace\" font-size=\"12\" font-weight=\"600\">\(esc(node.title))</text>"
+            let hasSub = (node.subtitle?.isEmpty == false)
+            let cy = y + h * 0.5 + (hasSub ? -2 : 4)
+            let clippedTitle = truncate(node.title, maxWidth: w - 24, charWidth: 7.4)
+            out += "\n        <text x=\"\(fmt(x + w * 0.5))\" y=\"\(fmt(cy))\" text-anchor=\"middle\" fill=\"\(palette.textPrimary.hexString)\" font-family=\"SF Mono, Menlo, monospace\" font-size=\"12\" font-weight=\"600\">\(esc(clippedTitle))</text>"
+            if let sub = node.subtitle, !sub.isEmpty {
+                let clippedSub = truncate(sub, maxWidth: w - 28, charWidth: 6.0)
+                out += "\n        <text x=\"\(fmt(x + w * 0.5))\" y=\"\(fmt(cy + 14))\" text-anchor=\"middle\" fill=\"\(palette.textSecondary.hexString)\" font-family=\"SF Mono, Menlo, monospace\" font-size=\"9.5\">\(esc(clippedSub))</text>"
+            }
         } else {
-            let textX = x + 14
+            let padLeft = node.shape == .blueprint ? 14.0 : 12.0
+            let contentW = max(36.0, w - padLeft - 12.0)
+            let textX = x + padLeft
             var cursorY = y + (node.shape == .cylinder ? 34 : 22)
-            out += "\n      <text x=\"\(fmt(textX))\" y=\"\(fmt(cursorY))\" fill=\"\(accent.hexString)\" font-family=\"SF Mono, Menlo, monospace\" font-size=\"9.5\" font-weight=\"700\">\(esc(node.kind.shortBadge))</text>"
+            out += "\n        <text x=\"\(fmt(textX))\" y=\"\(fmt(cursorY))\" fill=\"\(accent.hexString)\" font-family=\"SF Mono, Menlo, monospace\" font-size=\"9.5\" font-weight=\"700\">\(esc(node.kind.shortBadge))</text>"
             if let ref = node.codeRef {
-                out += "\n      <text x=\"\(fmt(x + w - 12))\" y=\"\(fmt(cursorY))\" text-anchor=\"end\" fill=\"\(palette.textMuted.hexString)\" font-family=\"SF Mono, Menlo, monospace\" font-size=\"9.5\">\(esc(ref.displayBadge))</text>"
+                let clippedRef = truncate(ref.displayBadge, maxWidth: contentW * 0.6, charWidth: 5.9)
+                out += "\n        <text x=\"\(fmt(x + w - 12))\" y=\"\(fmt(cursorY))\" text-anchor=\"end\" fill=\"\(palette.textMuted.hexString)\" font-family=\"SF Mono, Menlo, monospace\" font-size=\"9.5\">\(esc(clippedRef))</text>"
             }
             cursorY += 18
-            out += "\n      <text x=\"\(fmt(textX))\" y=\"\(fmt(cursorY))\" fill=\"\(palette.textPrimary.hexString)\" font-family=\"SF Mono, Menlo, monospace\" font-size=\"12.5\" font-weight=\"600\">\(esc(node.title))</text>"
+            let clippedTitle = truncate(node.title, maxWidth: contentW, charWidth: 7.7)
+            out += "\n        <text x=\"\(fmt(textX))\" y=\"\(fmt(cursorY))\" fill=\"\(palette.textPrimary.hexString)\" font-family=\"SF Mono, Menlo, monospace\" font-size=\"12.5\" font-weight=\"600\">\(esc(clippedTitle))</text>"
             if let sub = node.subtitle, !sub.isEmpty {
                 cursorY += 16
-                out += "\n      <text x=\"\(fmt(textX))\" y=\"\(fmt(cursorY))\" fill=\"\(palette.textSecondary.hexString)\" font-family=\"SF Mono, Menlo, monospace\" font-size=\"10.5\">\(esc(sub))</text>"
+                let clippedSub = truncate(sub, maxWidth: contentW, charWidth: 6.4)
+                out += "\n        <text x=\"\(fmt(textX))\" y=\"\(fmt(cursorY))\" fill=\"\(palette.textSecondary.hexString)\" font-family=\"SF Mono, Menlo, monospace\" font-size=\"10.5\">\(esc(clippedSub))</text>"
             }
             if let body = node.body, !body.isEmpty {
-                for line in body.split(separator: "\n").prefix(6) {
+                let maxChars = max(14, Int(floor(contentW / 6.2)))
+                for line in wrapText(body, maxCharsPerLine: maxChars).prefix(10) {
                     cursorY += 15
-                    if cursorY > y + h - 8 { break }
-                    out += "\n      <text x=\"\(fmt(textX))\" y=\"\(fmt(cursorY))\" fill=\"\(palette.textSecondary.hexString)\" font-family=\"SF Mono, Menlo, monospace\" font-size=\"10\">\(esc(String(line.prefix(48))))</text>"
+                    if cursorY > y + h - 6 { break }
+                    out += "\n        <text x=\"\(fmt(textX))\" y=\"\(fmt(cursorY))\" fill=\"\(palette.textSecondary.hexString)\" font-family=\"SF Mono, Menlo, monospace\" font-size=\"10\">\(esc(line))</text>"
                 }
             }
         }
-
+        out += "\n      </g>"
         out += "\n    </g>"
         return out
     }
 
-    private static func renderEdgeSVG(_ edge: CanvasEdge, routed: RoutedEdge, theme: ThemeMode, palette: BlueprintPalette) -> String {
+    private static func renderStateCircleCaptionSVG(node: CanvasNode, accent: RGBAColor, palette: BlueprintPalette) -> String {
+        let title = node.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { return "" }
+        let cx = node.x + node.width * 0.5
+        let topY = node.y + node.height + 6.0
+        let hasSub = (node.subtitle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+        let titleW = Double(title.count) * 6.5 + 16.0
+        let subW = hasSub ? Double(node.subtitle!.count) * 5.8 + 14.0 : 0.0
+        let pillW = max(44.0, min(260.0, max(titleW, subW)))
+        let pillH = hasSub ? 32.0 : 20.0
+
+        var out = """
+        
+              <rect x="\(fmt(cx - pillW * 0.5))" y="\(fmt(topY))" width="\(fmt(pillW))" height="\(fmt(pillH))" rx="4" fill="\(palette.surface.hexString)" fill-opacity="0.92" stroke="\(accent.withAlpha(0.45).cssRGBA)" stroke-width="0.9"/>
+              <text x="\(fmt(cx))" y="\(fmt(topY + 13.5))" text-anchor="middle" fill="\(palette.textPrimary.hexString)" font-family="SF Mono, Menlo, monospace" font-size="10.5" font-weight="600">\(esc(truncate(title, maxWidth: pillW - 10, charWidth: 6.5)))</text>
+        """
+        if hasSub, let sub = node.subtitle {
+            out += "\n      <text x=\"\(fmt(cx))\" y=\"\(fmt(topY + 26.5))\" text-anchor=\"middle\" fill=\"\(palette.textSecondary.hexString)\" font-family=\"SF Mono, Menlo, monospace\" font-size=\"9\">\(esc(truncate(sub, maxWidth: pillW - 10, charWidth: 5.8)))</text>"
+        }
+        return out
+    }
+
+    private static func renderEdgePathSVG(_ edge: CanvasEdge, routed: RoutedEdge, theme: ThemeMode) -> String {
         guard routed.points.count >= 2 else { return "" }
         let color = edge.resolvedColor(for: theme)
         var d = "M \(fmt(routed.points[0].x)) \(fmt(routed.points[0].y))"
@@ -166,21 +238,24 @@ public enum SVGExporter {
             let rev = Point2D(x: -routed.startTangent.x, y: -routed.startTangent.y)
             out += renderArrowSVG(tip: tip, dir: rev, style: edge.fromArrow, color: color.hexString)
         }
-
-        if let label = edge.label, !label.isEmpty {
-            let lx = routed.labelPosition.x
-            let ly = routed.labelPosition.y
-            let badgeW = max(36.0, Double(label.count) * 6.8 + 14.0)
-            let badgeH = 20.0
-            out += """
-            
-                  <rect x="\(fmt(lx - badgeW * 0.5))" y="\(fmt(ly - badgeH * 0.5))" width="\(fmt(badgeW))" height="\(fmt(badgeH))" rx="4" fill="\(palette.surface.hexString)" stroke="\(color.withAlpha(0.55).cssRGBA)" stroke-width="1"/>
-                  <text x="\(fmt(lx))" y="\(fmt(ly + 3.5))" text-anchor="middle" fill="\(palette.textPrimary.hexString)" font-family="SF Mono, Menlo, monospace" font-size="10">\(esc(label))</text>
-            """
-        }
-
         out += "\n    </g>"
         return out
+    }
+
+    private static func renderEdgeLabelSVG(_ edge: CanvasEdge, routed: RoutedEdge, theme: ThemeMode, palette: BlueprintPalette) -> String {
+        guard let label = edge.label, !label.isEmpty else { return "" }
+        let color = edge.resolvedColor(for: theme)
+        let lx = routed.labelPosition.x
+        let ly = routed.labelPosition.y
+        let badgeW = max(38.0, min(260.0, Double(label.count) * 6.5 + 16.0))
+        let badgeH = 20.0
+        return """
+        
+            <g data-edge-label="\(esc(edge.id))">
+              <rect x="\(fmt(lx - badgeW * 0.5))" y="\(fmt(ly - badgeH * 0.5))" width="\(fmt(badgeW))" height="\(fmt(badgeH))" rx="4" fill="\(palette.surface.hexString)" stroke="\(color.withAlpha(0.65).cssRGBA)" stroke-width="1"/>
+              <text x="\(fmt(lx))" y="\(fmt(ly + 3.5))" text-anchor="middle" fill="\(palette.textPrimary.hexString)" font-family="SF Mono, Menlo, monospace" font-size="10">\(esc(label))</text>
+            </g>
+        """
     }
 
     private static func renderArrowSVG(tip: Point2D, dir: Point2D, style: ArrowHead, color: String) -> String {
@@ -208,6 +283,40 @@ public enum SVGExporter {
             let c = Point2D(x: tip.x - dir.x * 4.5, y: tip.y - dir.y * 4.5)
             return "\n      <circle cx=\"\(fmt(c.x))\" cy=\"\(fmt(c.y))\" r=\"4\" fill=\"\(color)\"/>"
         }
+    }
+
+    private static func truncate(_ s: String, maxWidth: Double, charWidth: Double) -> String {
+        let maxChars = max(3, Int(floor(maxWidth / max(1.0, charWidth))))
+        if s.count <= maxChars { return s }
+        return String(s.prefix(maxChars - 1)) + "…"
+    }
+
+    private static func wrapText(_ text: String, maxCharsPerLine: Int) -> [String] {
+        var result: [String] = []
+        for rawLine in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            let s = String(rawLine)
+            if s.count <= maxCharsPerLine {
+                result.append(s)
+            } else {
+                var current = ""
+                for word in s.split(separator: " ") {
+                    if current.isEmpty {
+                        current = String(word)
+                    } else if current.count + 1 + word.count <= maxCharsPerLine {
+                        current += " " + word
+                    } else {
+                        result.append(current)
+                        current = String(word)
+                    }
+                }
+                if !current.isEmpty { result.append(current) }
+            }
+        }
+        return result
+    }
+
+    private static func safeAttrId(_ s: String) -> String {
+        String(s.map { ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") ? $0 : "_" })
     }
 
     private static func fmt(_ v: Double) -> String {

@@ -106,8 +106,14 @@ struct CommandPaletteView: View {
             CommandPaletteItem(title: "Auto-Layout: Hierarchical (Top → Bottom)", subtitle: "Default Sugiyama compound layout", icon: "wand.and.stars", shortcut: "⌘L") {
                 appState.runAutoLayout(options: LayoutOptions(algorithm: .hierarchical, direction: .topToBottom))
             },
+            CommandPaletteItem(title: "Auto-Layout: Decision Ladder", subtitle: "Straight vertical spine + right branches & left inputs", icon: "list.bullet.indent", shortcut: nil) {
+                appState.runAutoLayout(options: LayoutOptions(algorithm: .ladder, direction: .topToBottom))
+            },
             CommandPaletteItem(title: "Auto-Layout: Hierarchical (Left → Right)", subtitle: "Horizontal layered DAG", icon: "arrow.right.to.line", shortcut: nil) {
                 appState.runAutoLayout(options: LayoutOptions(algorithm: .hierarchical, direction: .leftToRight))
+            },
+            CommandPaletteItem(title: "New Canvas Tab", subtitle: "Open an additional canvas tab", icon: "plus.square", shortcut: "⌘T") {
+                appState.newBlankDocument()
             },
             CommandPaletteItem(title: "Auto-Layout: State Machine Flow", subtitle: "Init → States → Final", icon: "arrow.triangle.branch", shortcut: nil) {
                 appState.runAutoLayout(options: LayoutOptions(algorithm: .stateMachine, direction: .leftToRight))

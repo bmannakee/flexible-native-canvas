@@ -160,6 +160,7 @@ public final class GraphEngine: @unchecked Sendable {
                         tags: patch.tags ?? [],
                         collapsed: patch.collapsed ?? false,
                         locked: patch.locked ?? false,
+                        pinned: patch.pinned ?? false,
                         zIndex: patch.zIndex ?? (kind.isContainer ? -10 : 0),
                         metadata: patch.metadata
                     )
@@ -475,6 +476,7 @@ public final class GraphEngine: @unchecked Sendable {
         if let v = p.tags { node.tags = v }
         if let v = p.collapsed { node.collapsed = v }
         if let v = p.locked { node.locked = v }
+        if let v = p.pinned { node.pinned = v }
         if let v = p.zIndex { node.zIndex = v }
         if let v = p.metadata { node.metadata = v }
     }

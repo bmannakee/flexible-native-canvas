@@ -16,6 +16,12 @@ struct MainCanvasView: View {
                     .padding(.horizontal, 12)
                     .padding(.top, 10)
 
+                if appState.tabs.count > 1 {
+                    TabBarHUD(appState: appState)
+                        .padding(.horizontal, 12)
+                        .padding(.top, 6)
+                }
+
                 HStack(alignment: .top, spacing: 10) {
                     if appState.showOutline {
                         OutlinePanel(appState: appState)
