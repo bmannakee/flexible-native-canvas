@@ -16,6 +16,16 @@
 theme = "dark"
 
 # ==============================================================================
+# Canvas Background Grid
+# ==============================================================================
+[grid]
+enabled = true          # true / false
+style   = "blueprint"   # "blueprint" (dots + major lines), "dots", "lines", or "none"
+weight  = 1.0           # line/dot thickness multiplier (0.25 – 4.0)
+opacity = 1.0           # overall grid visibility multiplier (0.0 – 1.0)
+origin  = true          # show X/Y datum axes at world origin (0, 0)
+
+# ==============================================================================
 # Dark Blueprint Color Scheme (Technical Obsidian / Slate-Navy)
 # ==============================================================================
 [themes.dark]

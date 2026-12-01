@@ -151,6 +151,21 @@ struct CommandPaletteView: View {
             CommandPaletteItem(title: "Switch Theme: Light", subtitle: "Use light color scheme (from config.toml or default)", icon: "sun.max", shortcut: nil) {
                 appState.setTheme(.blueprintLight)
             },
+            CommandPaletteItem(title: "Toggle Grid Visibility", subtitle: "Show or hide canvas background grid", icon: "grid", shortcut: "⌘'") {
+                appState.toggleGrid()
+            },
+            CommandPaletteItem(title: "Grid Style: Blueprint (Dots + Major Lines)", subtitle: "Default drafting blueprint grid", icon: "square.grid.3x3", shortcut: nil) {
+                appState.setGridStyle(.blueprint)
+            },
+            CommandPaletteItem(title: "Grid Style: Dots Only", subtitle: "Minimal dot matrix grid", icon: "circle.grid.3x3", shortcut: nil) {
+                appState.setGridStyle(.dots)
+            },
+            CommandPaletteItem(title: "Grid Style: Lines (Graph Paper)", subtitle: "Full architectural ruled minor + major lines", icon: "grid", shortcut: nil) {
+                appState.setGridStyle(.lines)
+            },
+            CommandPaletteItem(title: "Grid Style: None (Clean Canvas)", subtitle: "Hide grid completely", icon: "square", shortcut: nil) {
+                appState.setGridStyle(.none)
+            },
             CommandPaletteItem(title: "Reload config.toml", subtitle: BlueprintConfig.resolvedConfigURL().path, icon: "arrow.clockwise", shortcut: nil) {
                 appState.reloadConfigFromDisk()
             },

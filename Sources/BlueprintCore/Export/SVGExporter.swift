@@ -19,22 +19,44 @@ public enum SVGExporter {
             clipDefs += "\n    <clipPath id=\"clip-\(safeAttrId(node.id))\"><rect x=\"\(fmt(node.x + 2))\" y=\"\(fmt(node.y + 2))\" width=\"\(fmt(max(4, node.width - 4)))\" height=\"\(fmt(max(4, node.height - 4)))\" rx=\"3\"/></clipPath>"
         }
 
+        let gridCfg = ThemeRegistry.shared.config.grid
+        let drawGrid = includeGrid && gridCfg.isVisible
+        let gOp = Float(gridCfg.opacity)
+        let dotR = 0.85 * gridCfg.weight
+        let majorW = 0.75 * gridCfg.weight
+        let minorW = 0.55 * gridCfg.weight
+
+        let minorPatternContent: String
+        switch gridCfg.style {
+        case .lines:
+            minorPatternContent = "<path d=\"M 20 0 L 0 0 0 20\" fill=\"none\" stroke=\"\(palette.gridMinor.withAlpha(palette.gridMinor.a * gOp * 0.65).cssRGBA)\" stroke-width=\"\(fmt(minorW))\"/>"
+        case .blueprint, .dots, .none:
+            minorPatternContent = "<circle cx=\"1\" cy=\"1\" r=\"\(fmt(dotR))\" fill=\"\(palette.gridMinor.withAlpha(palette.gridMinor.a * gOp).cssRGBA)\"/>"
+        }
+
+        let majorPatternContent: String
+        if gridCfg.style == .dots {
+            majorPatternContent = "<circle cx=\"1\" cy=\"1\" r=\"\(fmt(dotR * 1.45))\" fill=\"\(palette.gridMajor.withAlpha(palette.gridMajor.a * gOp).cssRGBA)\"/>"
+        } else {
+            majorPatternContent = "<path d=\"M 100 0 L 0 0 0 100\" fill=\"none\" stroke=\"\(palette.gridMajor.withAlpha(palette.gridMajor.a * gOp).cssRGBA)\" stroke-width=\"\(fmt(majorW))\"/>"
+        }
+
         var svg = """
         <?xml version="1.0" encoding="UTF-8"?>
         <svg xmlns="http://www.w3.org/2000/svg" viewBox="\(fmt(vx)) \(fmt(vy)) \(fmt(vw)) \(fmt(vh))" width="\(Int(vw))" height="\(Int(vh))">
           <defs>
             <pattern id="bp-minor" width="20" height="20" patternUnits="userSpaceOnUse">
-              <circle cx="1" cy="1" r="0.85" fill="\(palette.gridMinor.cssRGBA)"/>
+              \(minorPatternContent)
             </pattern>
             <pattern id="bp-major" width="100" height="100" patternUnits="userSpaceOnUse">
               <rect width="100" height="100" fill="url(#bp-minor)"/>
-              <path d="M 100 0 L 0 0 0 100" fill="none" stroke="\(palette.gridMajor.cssRGBA)" stroke-width="0.75"/>
+              \(majorPatternContent)
             </pattern>\(clipDefs)
           </defs>
           <rect x="\(fmt(vx))" y="\(fmt(vy))" width="\(fmt(vw))" height="\(fmt(vh))" fill="\(palette.canvasBackground.hexString)"/>
         """
 
-        if includeGrid {
+        if drawGrid {
             svg += "\n  <rect x=\"\(fmt(vx))\" y=\"\(fmt(vy))\" width=\"\(fmt(vw))\" height=\"\(fmt(vh))\" fill=\"url(#bp-major)\"/>"
         }
 

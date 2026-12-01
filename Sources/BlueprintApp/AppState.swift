@@ -598,6 +598,25 @@ public final class AppState: BlueprintMetalViewDelegate {
         }
     }
 
+    public func toggleGrid() {
+        var cfg = ThemeRegistry.shared.config
+        cfg.grid.enabled.toggle()
+        ThemeRegistry.shared.apply(cfg)
+        configRevision = ThemeRegistry.shared.revision
+        revision += 1
+        metalView?.requestRedraw()
+    }
+
+    public func setGridStyle(_ style: GridStyle) {
+        var cfg = ThemeRegistry.shared.config
+        cfg.grid.style = style
+        cfg.grid.enabled = (style != .none)
+        ThemeRegistry.shared.apply(cfg)
+        configRevision = ThemeRegistry.shared.revision
+        revision += 1
+        metalView?.requestRedraw()
+    }
+
     public func runAutoLayout(options: LayoutOptions = LayoutOptions(), sourceLabel: String? = nil) {
         metalView?.renderer.captureCurrentRectsForTransition()
         var opts = options

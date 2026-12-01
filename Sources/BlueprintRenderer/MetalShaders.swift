@@ -16,6 +16,7 @@ public enum MetalShaders {
         float4 gridMinorColor;
         float4 gridMajorColor;
         float4 gridOriginColor;
+        float4 gridParams;     // x=style (0=blueprint,1=dots,2=lines,3=none), y=weight, z=opacity, w=showOrigin
     };
 
     inline float2 worldToNDC(float2 worldPos, constant FrameUniforms& u) {
@@ -58,48 +59,84 @@ public enum MetalShaders {
         float4 col = float4(bg, 1.0);
 
         float pxPerWorld = u.zoom;
+        float gridStyle = u.gridParams.x;
+        float gridWeight = max(0.25, u.gridParams.y);
+        float gridOpacity = clamp(u.gridParams.z, 0.0, 1.0);
+        float showOrigin = u.gridParams.w;
 
-        // Minor dot grid (20px spacing) - fades smoothly when zoomed out
+        if (gridStyle >= 2.5 || gridOpacity <= 0.001) {
+            return col;
+        }
+
+        // Minor grid (20px spacing) - fades smoothly when zoomed out
         float minorFade = smoothstep(0.28, 0.65, pxPerWorld);
         if (minorFade > 0.005) {
             float spacing = 20.0;
             float2 cell = abs(fract(world / spacing + 0.5) - 0.5) * spacing;
-            float dDot = length(cell) * pxPerWorld;
-            float dotAlpha = (1.0 - smoothstep(0.65, 1.45, dDot)) * minorFade * u.gridMinorColor.a;
-            col.rgb = mix(col.rgb, u.gridMinorColor.rgb, dotAlpha);
+            if (gridStyle > 1.5) {
+                // Full architectural ruled minor lines
+                float dLine = min(cell.x, cell.y) * pxPerWorld;
+                float halfW = 0.35 * gridWeight;
+                float lineAlpha = (1.0 - smoothstep(halfW, halfW + 0.75, dLine)) * minorFade * u.gridMinorColor.a * 0.48 * gridOpacity;
+                col.rgb = mix(col.rgb, u.gridMinorColor.rgb, lineAlpha);
+            } else {
+                // Crisp minor dot matrix (blueprint & dots styles)
+                float dDot = length(cell) * pxPerWorld;
+                float dotR = 0.65 * gridWeight;
+                float dotAlpha = (1.0 - smoothstep(dotR, dotR + 0.80, dDot)) * minorFade * u.gridMinorColor.a * gridOpacity;
+                col.rgb = mix(col.rgb, u.gridMinorColor.rgb, dotAlpha);
+            }
         }
 
-        // Major blueprint grid lines (100px spacing)
+        // Major grid (100px spacing)
         float majorFade = smoothstep(0.08, 0.25, pxPerWorld);
         if (majorFade > 0.005) {
             float spacing = 100.0;
             float2 cell = abs(fract(world / spacing + 0.5) - 0.5) * spacing;
-            float dLine = min(cell.x, cell.y) * pxPerWorld;
-            float lineAlpha = (1.0 - smoothstep(0.35, 1.05, dLine)) * majorFade * u.gridMajorColor.a * 0.52;
-            col.rgb = mix(col.rgb, u.gridMajorColor.rgb, lineAlpha);
+            if (gridStyle > 0.5 && gridStyle < 1.5) {
+                // Dots-only style: slightly stronger dots at major intersections
+                float dDot = length(cell) * pxPerWorld;
+                float dotR = 1.05 * gridWeight;
+                float dotAlpha = (1.0 - smoothstep(dotR, dotR + 0.85, dDot)) * majorFade * u.gridMajorColor.a * 0.85 * gridOpacity;
+                col.rgb = mix(col.rgb, u.gridMajorColor.rgb, dotAlpha);
+            } else {
+                // Major blueprint / engineering lines
+                float dLine = min(cell.x, cell.y) * pxPerWorld;
+                float halfW = 0.42 * gridWeight;
+                float lineAlpha = (1.0 - smoothstep(halfW, halfW + 0.75, dLine)) * majorFade * u.gridMajorColor.a * 0.52 * gridOpacity;
+                col.rgb = mix(col.rgb, u.gridMajorColor.rgb, lineAlpha);
 
-            // Tiny technical crosshairs at major intersections
-            float dCross = min(
-                max(cell.x * pxPerWorld - 0.6, cell.y * pxPerWorld - 3.5),
-                max(cell.y * pxPerWorld - 0.6, cell.x * pxPerWorld - 3.5)
-            );
-            float crossAlpha = (1.0 - smoothstep(0.0, 0.9, dCross)) * majorFade * u.gridMajorColor.a * 0.7;
-            col.rgb = mix(col.rgb, u.gridMajorColor.rgb, crossAlpha);
+                // Tiny technical crosshairs at major intersections in blueprint style
+                if (gridStyle < 0.5) {
+                    float armW = 0.6 * gridWeight;
+                    float armL = 3.5 * max(0.8, gridWeight);
+                    float dCross = min(
+                        max(cell.x * pxPerWorld - armW, cell.y * pxPerWorld - armL),
+                        max(cell.y * pxPerWorld - armW, cell.x * pxPerWorld - armL)
+                    );
+                    float crossAlpha = (1.0 - smoothstep(0.0, 0.9, dCross)) * majorFade * u.gridMajorColor.a * 0.7 * gridOpacity;
+                    col.rgb = mix(col.rgb, u.gridMajorColor.rgb, crossAlpha);
+                }
+            }
         }
 
         // Super-major grid lines (500px spacing) for wide architectural zoom-outs
-        {
+        if (gridStyle < 0.5 || gridStyle > 1.5) {
             float spacing = 500.0;
             float2 cell = abs(fract(world / spacing + 0.5) - 0.5) * spacing;
             float dLine = min(cell.x, cell.y) * pxPerWorld;
-            float superAlpha = (1.0 - smoothstep(0.4, 1.2, dLine)) * u.gridMajorColor.a * 0.45;
+            float halfW = 0.5 * gridWeight;
+            float superAlpha = (1.0 - smoothstep(halfW, halfW + 0.85, dLine)) * u.gridMajorColor.a * 0.45 * gridOpacity;
             col.rgb = mix(col.rgb, u.gridMajorColor.rgb, superAlpha);
         }
 
         // Origin X/Y architectural datum axes
-        float dOrigin = min(abs(world.x), abs(world.y)) * pxPerWorld;
-        float originAlpha = (1.0 - smoothstep(0.4, 1.35, dOrigin)) * u.gridOriginColor.a;
-        col.rgb = mix(col.rgb, u.gridOriginColor.rgb, originAlpha);
+        if (showOrigin > 0.5) {
+            float dOrigin = min(abs(world.x), abs(world.y)) * pxPerWorld;
+            float halfW = 0.5 * gridWeight;
+            float originAlpha = (1.0 - smoothstep(halfW, halfW + 0.95, dOrigin)) * u.gridOriginColor.a * gridOpacity;
+            col.rgb = mix(col.rgb, u.gridOriginColor.rgb, originAlpha);
+        }
 
         return col;
     }

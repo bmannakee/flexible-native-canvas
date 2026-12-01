@@ -17,6 +17,7 @@ struct FrameUniforms {
     var gridMinorColor: SIMD4<Float>
     var gridMajorColor: SIMD4<Float>
     var gridOriginColor: SIMD4<Float>
+    var gridParams: SIMD4<Float>
 }
 
 struct NodeInstanceGPU {
@@ -227,6 +228,9 @@ public final class MetalCanvasRenderer: NSObject, MTKViewDelegate {
         let palette = BlueprintPalette.palette(for: effectiveTheme)
         let now = Float(frameStart - startTime)
 
+        let gridCfg = ThemeRegistry.shared.config.grid
+        let effectiveGridStyle: Float = gridCfg.enabled ? gridCfg.style.shaderStyleID : GridStyle.none.shaderStyleID
+
         var uniforms = FrameUniforms(
             viewportSize: SIMD2(Float(camera.viewportSize.x), Float(camera.viewportSize.y)),
             cameraCenter: SIMD2(Float(camera.center.x), Float(camera.center.y)),
@@ -237,7 +241,13 @@ public final class MetalCanvasRenderer: NSObject, MTKViewDelegate {
             bgColor: simd4(palette.canvasBackground),
             gridMinorColor: simd4(palette.gridMinor),
             gridMajorColor: simd4(palette.gridMajor),
-            gridOriginColor: simd4(palette.gridOrigin)
+            gridOriginColor: simd4(palette.gridOrigin),
+            gridParams: SIMD4(
+                effectiveGridStyle,
+                Float(gridCfg.weight),
+                Float(gridCfg.opacity),
+                gridCfg.showOrigin ? 1.0 : 0.0
+            )
         )
 
         // Pass 1: Infinite Architectural Blueprint Grid

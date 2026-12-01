@@ -123,13 +123,20 @@ mkdir -p ~/.config/blueprint
 cp config.example.toml ~/.config/blueprint/config.toml
 ```
 
-Every key is optional—for example, a minimal config to default to Light mode is simply:
+Every key is optional—for example, a minimal config to default to Light mode with a subtle dot grid is simply:
 ```toml
 theme = "light"
+
+[grid]
+enabled = true          # true / false
+style   = "dots"        # "blueprint", "dots", "lines", or "none"
+weight  = 1.0           # stroke/dot thickness multiplier (0.25 - 4.0)
+opacity = 0.75          # overall grid visibility (0.0 - 1.0)
+origin  = false         # show X/Y datum axes
 ```
 
-### Switching Themes Live
-- **In-app**: Click the **Moon / Sun** toggle in the top bar, press `⌘⇧T`, or open the Command Palette (`⌘K` → *Switch Theme*). Theme switches apply globally across the entire app window and all open tabs.
+### Switching Themes & Grid Live
+- **In-app**: Click the **Moon / Sun** toggle in the top bar, press `⌘⇧T` (theme) or `⌘'` (grid toggle), or open the Command Palette (`⌘K` → *Switch Theme* / *Grid Style*). Settings apply globally across all open tabs and PNG/SVG exports.
 - **Hot-reload**: Editing an existing `~/.config/blueprint/config.toml` reloads color schemes automatically while Blueprint is running.
 - **CLI / MCP**: Run `blueprint theme light` / `blueprint theme dark` / `blueprint theme toggle`, or call the `canvas_set_theme` MCP tool.
 

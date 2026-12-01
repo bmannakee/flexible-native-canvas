@@ -52,17 +52,65 @@ public struct ThemePaletteOverride: Codable, Sendable, Equatable {
     }
 }
 
+public enum GridStyle: String, Codable, Sendable, CaseIterable {
+    case blueprint
+    case dots
+    case lines
+    case none
+
+    public var shaderStyleID: Float {
+        switch self {
+        case .blueprint: return 0.0
+        case .dots: return 1.0
+        case .lines: return 2.0
+        case .none: return 3.0
+        }
+    }
+}
+
+public struct GridConfig: Codable, Sendable, Equatable {
+    public var enabled: Bool
+    public var style: GridStyle
+    /// Stroke/dot thickness multiplier (clamped 0.25...4.0, default 1.0).
+    public var weight: Double
+    /// Overall grid visibility multiplier (clamped 0.0...1.0, default 1.0).
+    public var opacity: Double
+    /// Whether to draw X/Y datum axes at world origin (0, 0).
+    public var showOrigin: Bool
+
+    public init(
+        enabled: Bool = true,
+        style: GridStyle = .blueprint,
+        weight: Double = 1.0,
+        opacity: Double = 1.0,
+        showOrigin: Bool = true
+    ) {
+        self.enabled = enabled
+        self.style = style
+        self.weight = max(0.25, min(4.0, weight))
+        self.opacity = max(0.0, min(1.0, opacity))
+        self.showOrigin = showOrigin
+    }
+
+    public var isVisible: Bool {
+        enabled && style != .none && opacity > 0.001
+    }
+}
+
 public struct BlueprintConfig: Sendable, Equatable {
     public var defaultTheme: ThemeMode
+    public var grid: GridConfig
     public var dark: ThemePaletteOverride
     public var light: ThemePaletteOverride
 
     public init(
         defaultTheme: ThemeMode = .blueprintDark,
+        grid: GridConfig = GridConfig(),
         dark: ThemePaletteOverride = ThemePaletteOverride(),
         light: ThemePaletteOverride = ThemePaletteOverride()
     ) {
         self.defaultTheme = defaultTheme
+        self.grid = grid
         self.dark = dark
         self.light = light
     }
@@ -135,6 +183,24 @@ public struct BlueprintConfig: Sendable, Equatable {
                     if let parsedTheme = parseThemeName(value) {
                         config.defaultTheme = parsedTheme
                     }
+                } else if key == "grid" {
+                    if let b = parseBool(value) { config.grid.enabled = b }
+                }
+
+            case "grid":
+                switch key {
+                case "enabled", "show", "visible":
+                    if let b = parseBool(value) { config.grid.enabled = b }
+                case "style":
+                    if let st = GridStyle(rawValue: value.lowercased()) { config.grid.style = st }
+                case "weight", "thickness", "width":
+                    if let w = Double(value) { config.grid.weight = max(0.25, min(4.0, w)) }
+                case "opacity", "alpha":
+                    if let o = Double(value) { config.grid.opacity = max(0.0, min(1.0, o)) }
+                case "origin", "show_origin", "axes":
+                    if let b = parseBool(value) { config.grid.showOrigin = b }
+                default:
+                    break
                 }
 
             case "themes.dark", "theme.dark", "dark":
@@ -169,6 +235,14 @@ public struct BlueprintConfig: Sendable, Equatable {
             return .blueprintLight
         default:
             return nil
+        }
+    }
+
+    private static func parseBool(_ raw: String) -> Bool? {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "true", "yes", "1", "on": return true
+        case "false", "no", "0", "off": return false
+        default: return nil
         }
     }
 

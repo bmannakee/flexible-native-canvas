@@ -114,6 +114,8 @@ struct BlueprintDesktopApp: App {
                     .keyboardShortcut("l", modifiers: [.command, .shift])
                 Button("Toggle Dark / Light Blueprint") { appState.toggleTheme() }
                     .keyboardShortcut("t", modifiers: [.command, .shift])
+                Button("Toggle Grid") { appState.toggleGrid() }
+                    .keyboardShortcut("'", modifiers: [.command])
             }
         }
     }

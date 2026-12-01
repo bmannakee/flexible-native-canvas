@@ -55,24 +55,61 @@ public enum PNGExporter {
         let originY = bbox.minY - padding
         ctx.translateBy(x: CGFloat(-originX), y: CGFloat(-originY))
 
-        // Subtle blueprint major grid
-        ctx.setStrokeColor(cg(palette.gridMajor))
-        ctx.setLineWidth(0.75)
-        let startGX = floor(originX / 100.0) * 100.0
-        let startGY = floor(originY / 100.0) * 100.0
-        var gx = startGX
-        while gx <= originX + worldW {
-            ctx.move(to: CGPoint(x: gx, y: originY))
-            ctx.addLine(to: CGPoint(x: gx, y: originY + worldH))
-            gx += 100.0
+        // Blueprint grid honoring config.toml [grid] enabled / style / weight / opacity
+        let gridCfg = ThemeRegistry.shared.config.grid
+        if gridCfg.isVisible {
+            let gOp = Float(gridCfg.opacity)
+            let startGX = floor(originX / 100.0) * 100.0
+            let startGY = floor(originY / 100.0) * 100.0
+
+            if gridCfg.style == .dots {
+                let dotR = CGFloat(1.0 * gridCfg.weight)
+                ctx.setFillColor(cg(palette.gridMajor.withAlpha(palette.gridMajor.a * gOp)))
+                var gx = floor(originX / 20.0) * 20.0
+                while gx <= originX + worldW {
+                    var gy = floor(originY / 20.0) * 20.0
+                    while gy <= originY + worldH {
+                        ctx.fillEllipse(in: CGRect(x: CGFloat(gx) - dotR, y: CGFloat(gy) - dotR, width: dotR * 2, height: dotR * 2))
+                        gy += 20.0
+                    }
+                    gx += 20.0
+                }
+            } else {
+                if gridCfg.style == .lines {
+                    ctx.setStrokeColor(cg(palette.gridMinor.withAlpha(palette.gridMinor.a * gOp * 0.55)))
+                    ctx.setLineWidth(CGFloat(0.5 * gridCfg.weight))
+                    var mx = floor(originX / 20.0) * 20.0
+                    while mx <= originX + worldW {
+                        ctx.move(to: CGPoint(x: mx, y: originY))
+                        ctx.addLine(to: CGPoint(x: mx, y: originY + worldH))
+                        mx += 20.0
+                    }
+                    var my = floor(originY / 20.0) * 20.0
+                    while my <= originY + worldH {
+                        ctx.move(to: CGPoint(x: originX, y: my))
+                        ctx.addLine(to: CGPoint(x: originX + worldW, y: my))
+                        my += 20.0
+                    }
+                    ctx.strokePath()
+                }
+
+                ctx.setStrokeColor(cg(palette.gridMajor.withAlpha(palette.gridMajor.a * gOp)))
+                ctx.setLineWidth(CGFloat(0.75 * gridCfg.weight))
+                var gx = startGX
+                while gx <= originX + worldW {
+                    ctx.move(to: CGPoint(x: gx, y: originY))
+                    ctx.addLine(to: CGPoint(x: gx, y: originY + worldH))
+                    gx += 100.0
+                }
+                var gy = startGY
+                while gy <= originY + worldH {
+                    ctx.move(to: CGPoint(x: originX, y: gy))
+                    ctx.addLine(to: CGPoint(x: originX + worldW, y: gy))
+                    gy += 100.0
+                }
+                ctx.strokePath()
+            }
         }
-        var gy = startGY
-        while gy <= originY + worldH {
-            ctx.move(to: CGPoint(x: originX, y: gy))
-            ctx.addLine(to: CGPoint(x: originX + worldW, y: gy))
-            gy += 100.0
-        }
-        ctx.strokePath()
 
         let containers = document.nodes.filter { $0.kind.isContainer }
         let leaves = document.nodes.filter { !$0.kind.isContainer }

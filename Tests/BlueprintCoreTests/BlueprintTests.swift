@@ -589,13 +589,51 @@ final class BlueprintTests: XCTestCase {
         // Unspecified keys fall back cleanly
         XCTAssertEqual(SemanticColor.violet.accent(for: .blueprintLight).hexString, "#6D28D9")
 
-        // 4. Verify example config in repo parses cleanly
+        // 4. Verify example config in repo parses cleanly (including [grid] defaults)
         let exampleURL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("config.example.toml")
         if FileManager.default.fileExists(atPath: exampleURL.path) {
             let ex = BlueprintConfig.loadIfPresent(from: exampleURL)
             XCTAssertEqual(ex.defaultTheme, .blueprintDark)
             XCTAssertEqual(ex.light.background, "#F7F9FC")
             XCTAssertEqual(ex.dark.background, "#090D16")
+            XCTAssertTrue(ex.grid.enabled)
+            XCTAssertEqual(ex.grid.style, .blueprint)
+            XCTAssertEqual(ex.grid.weight, 1.0, accuracy: 0.001)
+            XCTAssertEqual(ex.grid.opacity, 1.0, accuracy: 0.001)
+            XCTAssertTrue(ex.grid.showOrigin)
         }
+
+        // 5. Verify [grid] presence, style, weight, opacity clamping & export parity
+        let gridTOML = """
+        [grid]
+        enabled = false
+        style = "lines"
+        weight = 2.2
+        opacity = 0.45
+        origin = false
+        """
+        let gridCfg = BlueprintConfig.parse(toml: gridTOML)
+        XCTAssertFalse(gridCfg.grid.enabled)
+        XCTAssertFalse(gridCfg.grid.isVisible)
+        XCTAssertEqual(gridCfg.grid.style, .lines)
+        XCTAssertEqual(gridCfg.grid.weight, 2.2, accuracy: 0.001)
+        XCTAssertEqual(gridCfg.grid.opacity, 0.45, accuracy: 0.001)
+        XCTAssertFalse(gridCfg.grid.showOrigin)
+
+        let doc = CanvasDocument(nodes: [CanvasNode(id: "n", kind: .service, title: "GridCheck", x: 0, y: 0)])
+        ThemeRegistry.shared.apply(gridCfg)
+        let svgNoGrid = SVGExporter.export(doc)
+        XCTAssertFalse(svgNoGrid.contains("fill=\"url(#bp-major)\""))
+        let pngNoGrid = try PNGExporter.export(doc)
+
+        var heavyGrid = gridCfg
+        heavyGrid.grid.enabled = true
+        heavyGrid.grid.opacity = 1.0
+        ThemeRegistry.shared.apply(heavyGrid)
+        let svgWithGrid = SVGExporter.export(doc)
+        XCTAssertTrue(svgWithGrid.contains("fill=\"url(#bp-major)\""))
+        XCTAssertTrue(svgWithGrid.contains("stroke-width=\"1.7\"")) // 0.75 * 2.2 = 1.65 -> 1.7
+        let pngWithGrid = try PNGExporter.export(doc)
+        XCTAssertNotEqual(pngNoGrid, pngWithGrid)
     }
 }
