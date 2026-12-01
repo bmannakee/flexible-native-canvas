@@ -636,4 +636,59 @@ final class BlueprintTests: XCTestCase {
         let pngWithGrid = try PNGExporter.export(doc)
         XCTAssertNotEqual(pngNoGrid, pngWithGrid)
     }
+
+    @MainActor
+    func testEmbeddablePluginAnnotationsCustomPaletteAndReviewView() {
+        var doc = CanvasDocument(
+            title: "PR Diff Review",
+            nodes: [
+                CanvasNode(id: "s1", kind: .state, title: "Open", codeRef: CodeReference(path: "Door.swift", line: 10, endLine: 14)),
+                CanvasNode(id: "s2", kind: .state, title: "Locked", codeRef: CodeReference(path: "Door.swift", line: 20, endLine: 26))
+            ],
+            edges: [
+                CanvasEdge(id: "e0", fromNode: "s1", toNode: "s2", label: "lock()")
+            ]
+        )
+        LayoutEngine.apply(to: &doc)
+
+        var customPal = BlueprintPalette.palette(for: .blueprintLight)
+        customPal.canvasBackground = RGBAColor(hex: "#FFFFFF")
+        customPal.selectionAccent = RGBAColor(hex: "#9F1239")
+
+        let nodeAnns: [String: ElementAnnotation] = [
+            "s1": ElementAnnotation(outlineColor: RGBAColor(hex: "#16A34A"), badgeText: "+added"),
+            "s2": ElementAnnotation(warningColor: RGBAColor(hex: "#DC2626"), badgeText: "flagged", dashed: true, opacity: 0.85)
+        ]
+        let edgeAnns: [String: ElementAnnotation] = [
+            "e0": ElementAnnotation(outlineColor: RGBAColor(hex: "#D97706"), dashed: true)
+        ]
+
+        // Verify per-view palette & annotations render into SVG without mutating ThemeRegistry.shared
+        let svg = SVGExporter.export(
+            doc,
+            palette: customPal,
+            grid: GridConfig(enabled: false),
+            nodeAnnotations: nodeAnns,
+            edgeAnnotations: edgeAnns
+        )
+        XCTAssertTrue(svg.contains("#FFFFFF"))
+        XCTAssertTrue(svg.contains("+added"))
+        XCTAssertTrue(svg.contains("flagged"))
+        XCTAssertTrue(svg.contains("data-annotation-badge=\"s2\""))
+        XCTAssertFalse(svg.contains("fill=\"url(#bp-major)\""))
+
+        // Verify public BlueprintCanvasView initializes cleanly in .review mode
+        let view = BlueprintCanvasView(
+            document: doc,
+            mode: .review,
+            theme: .blueprintLight,
+            palette: customPal,
+            grid: GridConfig(enabled: true, style: .dots, opacity: 0.5),
+            selectedElementID: "s1",
+            nodeAnnotations: nodeAnns,
+            edgeAnnotations: edgeAnns
+        )
+        XCTAssertEqual(view.mode, .review)
+        XCTAssertEqual(view.selectedElementID, "s1")
+    }
 }

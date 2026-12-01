@@ -42,6 +42,14 @@ public enum CanvasTool: String, Sendable, CaseIterable {
     }
 }
 
+public enum CanvasInteractionMode: String, Sendable, Equatable {
+    /// Full interactive canvas editor (drag/resize nodes, port edge creation, single-key shortcuts).
+    case edit
+    /// Read-only interactive review mode (120Hz pan/zoom, click-to-select, double-click/Cmd-click to open citation,
+    /// no edit handles, and keyboard events pass cleanly up the responder chain to the host app).
+    case review
+}
+
 @MainActor
 public protocol BlueprintMetalViewDelegate: AnyObject {
     func canvasSelectionChanged(nodeIds: Set<String>, edgeIds: Set<String>)
@@ -50,7 +58,12 @@ public protocol BlueprintMetalViewDelegate: AnyObject {
     func canvasDidRequestInlineEdit(nodeId: String)
     func canvasDidRequestEdgeLabelEdit(edgeId: String)
     func canvasDidClickCodeReference(_ codeRef: CodeReference)
+    func canvasDidActivateElement(id: String, codeRef: CodeReference?)
     func canvasToolDidResetToSelect()
+}
+
+public extension BlueprintMetalViewDelegate {
+    func canvasDidActivateElement(id: String, codeRef: CodeReference?) {}
 }
 
 /// Native macOS AppKit MTKView with 120Hz ProMotion Metal rendering, trackpad gestures,
@@ -59,6 +72,22 @@ public protocol BlueprintMetalViewDelegate: AnyObject {
 public final class BlueprintMetalView: MTKView {
     public let renderer: MetalCanvasRenderer
     public weak var interactionDelegate: BlueprintMetalViewDelegate?
+
+    public var interactionMode: CanvasInteractionMode = .edit {
+        didSet {
+            renderer.showEditHandles = (interactionMode == .edit)
+            if interactionMode == .review {
+                activeTool = .select
+                renderer.overlay.hoveredPort = nil
+                renderer.overlay.alignmentGuides = []
+                renderer.overlay.marqueeWorldRect = nil
+                renderer.overlay.draftEdgeStart = nil
+                renderer.overlay.draftEdgeEnd = nil
+            }
+            updateCursor()
+            requestRedraw()
+        }
+    }
 
     public var activeTool: CanvasTool = .select {
         didSet { updateCursor() }
@@ -162,14 +191,16 @@ public final class BlueprintMetalView: MTKView {
         let prevHoveredNode = renderer.overlay.hoveredNodeId
         let prevHoveredEdge = renderer.overlay.hoveredEdgeId
 
-        // Check port hover on hovered or selected node first
+        // Check port hover on hovered or selected node first (edit mode only)
         var foundPort: (String, PortSide)? = nil
-        let portNodes = Set([prevHoveredNode].compactMap { $0 }).union(renderer.overlay.selectedNodeIds.count == 1 ? renderer.overlay.selectedNodeIds : [])
-        for nid in portNodes {
-            if let node = renderer.engine.node(id: nid),
-               let side = renderer.engine.hitTestPort(on: node, at: wPt, tolerance: 11.0 * invZoom) {
-                foundPort = (nid, side)
-                break
+        if interactionMode == .edit {
+            let portNodes = Set([prevHoveredNode].compactMap { $0 }).union(renderer.overlay.selectedNodeIds.count == 1 ? renderer.overlay.selectedNodeIds : [])
+            for nid in portNodes {
+                if let node = renderer.engine.node(id: nid),
+                   let side = renderer.engine.hitTestPort(on: node, at: wPt, tolerance: 11.0 * invZoom) {
+                    foundPort = (nid, side)
+                    break
+                }
             }
         }
         renderer.overlay.hoveredPort = foundPort
@@ -195,10 +226,46 @@ public final class BlueprintMetalView: MTKView {
     }
 
     public override func mouseDown(with event: NSEvent) {
-        window?.makeFirstResponder(self)
         let sPt = screenPoint(from: event)
         let wPt = renderer.camera.screenToWorld(sPt)
         let invZoom = 1.0 / max(renderer.camera.zoom, 0.2)
+
+        // Review / read-only mode: select on click, activate/open citation on double-click or Cmd+Click, pan on empty drag!
+        if interactionMode == .review {
+            if let hitNode = renderer.engine.hitTestNode(at: wPt) {
+                renderer.overlay.selectedNodeIds = [hitNode.id]
+                renderer.overlay.selectedEdgeIds = []
+                interactionDelegate?.canvasSelectionChanged(nodeIds: [hitNode.id], edgeIds: [])
+                if event.clickCount == 2 || event.modifierFlags.contains(.command) {
+                    interactionDelegate?.canvasDidActivateElement(id: hitNode.id, codeRef: hitNode.codeRef)
+                    if let ref = hitNode.codeRef {
+                        interactionDelegate?.canvasDidClickCodeReference(ref)
+                    }
+                }
+                requestRedraw()
+                return
+            }
+            if let hitEdge = renderer.engine.hitTestEdge(at: wPt, tolerance: 10.0 * invZoom) {
+                renderer.overlay.selectedNodeIds = []
+                renderer.overlay.selectedEdgeIds = [hitEdge.id]
+                interactionDelegate?.canvasSelectionChanged(nodeIds: [], edgeIds: [hitEdge.id])
+                if event.clickCount == 2 || event.modifierFlags.contains(.command) {
+                    interactionDelegate?.canvasDidActivateElement(id: hitEdge.id, codeRef: nil)
+                }
+                requestRedraw()
+                return
+            }
+            // Empty canvas click/drag in review mode pans smoothly
+            renderer.overlay.selectedNodeIds.removeAll()
+            renderer.overlay.selectedEdgeIds.removeAll()
+            interactionDelegate?.canvasSelectionChanged(nodeIds: [], edgeIds: [])
+            dragMode = .pan(lastScreen: sPt)
+            NSCursor.closedHand.set()
+            requestRedraw()
+            return
+        }
+
+        window?.makeFirstResponder(self)
 
         // Pan tool or Spacebar-pan
         if activeTool == .pan || isSpaceHeld {
@@ -482,6 +549,12 @@ public final class BlueprintMetalView: MTKView {
     // MARK: - Keyboard Shortcuts
 
     public override func keyDown(with event: NSEvent) {
+        // In review/read-only mode, forward all keyboard shortcuts cleanly to the host app's KeyRouter!
+        if interactionMode == .review {
+            nextResponder?.keyDown(with: event)
+            return
+        }
+
         if event.keyCode == 49 { // Spacebar -> momentary hand pan
             if !isSpaceHeld {
                 isSpaceHeld = true
@@ -619,6 +692,14 @@ public final class BlueprintMetalView: MTKView {
     }
 
     private func updateCursor() {
+        if interactionMode == .review {
+            if renderer.overlay.hoveredNodeId != nil || renderer.overlay.hoveredEdgeId != nil {
+                NSCursor.pointingHand.set()
+            } else {
+                NSCursor.openHand.set()
+            }
+            return
+        }
         if isSpaceHeld || activeTool == .pan {
             NSCursor.openHand.set()
         } else if activeTool != .select || renderer.overlay.hoveredPort != nil {

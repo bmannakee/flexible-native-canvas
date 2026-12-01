@@ -65,6 +65,8 @@ public struct CanvasInteractionOverlay: Sendable {
     public var draftEdgeEnd: Point2D?
     public var highlightedNodeIds: Set<String> = []
     public var highlightedEdgeIds: Set<String> = []
+    public var nodeAnnotations: [String: ElementAnnotation] = [:]
+    public var edgeAnnotations: [String: ElementAnnotation] = [:]
 
     public init() {}
 }
@@ -90,8 +92,14 @@ public final class MetalCanvasRenderer: NSObject, MTKViewDelegate {
 
     public var engine: GraphEngine
     public var camera: CameraController
-    /// Global app-wide theme override (applies across all tabs consistently).
+    /// Optional per-view theme override (applies cleanly without modifying global config).
     public var activeTheme: ThemeMode?
+    /// Optional per-view palette override (isolates host app colors from ~/.config/blueprint/config.toml).
+    public var customPalette: BlueprintPalette?
+    /// Optional per-view grid configuration override.
+    public var customGrid: GridConfig?
+    /// When false (e.g. `.review` / read-only mode), hides port anchors & resize handles.
+    public var showEditHandles: Bool = true
     public var overlay = CanvasInteractionOverlay()
     public var onTelemetry: ((RenderTelemetry) -> Void)?
 
@@ -225,10 +233,10 @@ public final class MetalCanvasRenderer: NSObject, MTKViewDelegate {
 
         let doc = engine.document
         let effectiveTheme = activeTheme ?? doc.theme
-        let palette = BlueprintPalette.palette(for: effectiveTheme)
+        let palette = customPalette ?? BlueprintPalette.palette(for: effectiveTheme)
         let now = Float(frameStart - startTime)
 
-        let gridCfg = ThemeRegistry.shared.config.grid
+        let gridCfg = customGrid ?? ThemeRegistry.shared.config.grid
         let effectiveGridStyle: Float = gridCfg.enabled ? gridCfg.style.shaderStyleID : GridStyle.none.shaderStyleID
 
         var uniforms = FrameUniforms(
@@ -275,18 +283,19 @@ public final class MetalCanvasRenderer: NSObject, MTKViewDelegate {
         }
 
         // Pass 2a: Container Nodes (behind edges)
-        drawNodesBatch(enc: enc, nodes: containerNodes, uniforms: &uniforms, theme: effectiveTheme, now: frameStart)
-        drawNodeTextQuads(enc: enc, nodes: containerNodes, uniforms: &uniforms, theme: effectiveTheme, backingScale: scale)
+        drawNodesBatch(enc: enc, nodes: containerNodes, uniforms: &uniforms, theme: effectiveTheme, palette: palette, now: frameStart)
+        drawNodeTextQuads(enc: enc, nodes: containerNodes, uniforms: &uniforms, theme: effectiveTheme, palette: palette, backingScale: scale)
 
         // Pass 3: Edge lines & arrowheads (labels deferred to Pass 4 above leaf nodes!)
         let (visibleEdgeCount, deferredEdgeLabels) = drawEdgesPass(enc: enc, doc: doc, theme: effectiveTheme, uniforms: &uniforms, visibleWorld: visibleWorld, palette: palette)
 
         // Pass 2b: Foreground Leaf Nodes + Crisp CoreText Cards (including state circle captions!)
-        drawNodesBatch(enc: enc, nodes: leafNodes, uniforms: &uniforms, theme: effectiveTheme, now: frameStart)
-        drawNodeTextQuads(enc: enc, nodes: leafNodes, uniforms: &uniforms, theme: effectiveTheme, backingScale: scale)
+        drawNodesBatch(enc: enc, nodes: leafNodes, uniforms: &uniforms, theme: effectiveTheme, palette: palette, now: frameStart)
+        drawNodeTextQuads(enc: enc, nodes: leafNodes, uniforms: &uniforms, theme: effectiveTheme, palette: palette, backingScale: scale)
 
-        // Pass 4: Edge Label Pills on top of leaf nodes so labels are never hidden
-        drawEdgeLabelsPass(enc: enc, labels: deferredEdgeLabels, uniforms: &uniforms, theme: effectiveTheme, backingScale: scale)
+        // Pass 4: Edge Label Pills & Element Annotation Badges on top of leaf nodes
+        drawEdgeLabelsPass(enc: enc, labels: deferredEdgeLabels, uniforms: &uniforms, theme: effectiveTheme, palette: palette, backingScale: scale)
+        drawNodeAnnotationBadgesPass(enc: enc, nodes: containerNodes + leafNodes, uniforms: &uniforms, theme: effectiveTheme, palette: palette, backingScale: scale)
 
         // Pass 5: Interactive Overlays (Alignment Guides, Ports, Resize Handles, Draft Edge, Marquee)
         drawOverlaysPass(enc: enc, doc: doc, uniforms: &uniforms, palette: palette)
@@ -317,6 +326,7 @@ public final class MetalCanvasRenderer: NSObject, MTKViewDelegate {
         nodes: [CanvasNode],
         uniforms: inout FrameUniforms,
         theme: ThemeMode,
+        palette: BlueprintPalette,
         now: CFTimeInterval
     ) {
         guard !nodes.isEmpty else { return }
@@ -325,11 +335,14 @@ public final class MetalCanvasRenderer: NSObject, MTKViewDelegate {
 
         for n in nodes {
             let r = visualRect(for: n)
+            let ann = overlay.nodeAnnotations[n.id]
             var flags: UInt32 = 0
             if overlay.selectedNodeIds.contains(n.id) { flags |= 1 }
             if overlay.hoveredNodeId == n.id { flags |= 2 }
             if overlay.highlightedNodeIds.contains(n.id) { flags |= 4 }
             if n.codeRef != nil { flags |= 8 }
+            if ann?.dashed == true { flags |= 16 }
+            if ann?.warningColor != nil { flags |= 32 }
 
             var pulse: Float = 0
             if let t0 = nodePulseStart[n.id] {
@@ -347,10 +360,17 @@ public final class MetalCanvasRenderer: NSObject, MTKViewDelegate {
             default: radius = 4.0
             }
 
+            let baseAccent = n.customHex.flatMap({ $0.isEmpty ? nil : RGBAColor(hex: $0) }) ?? palette.accent(for: n.color, fallbackTheme: theme)
+            let effectiveAccent = ann?.warningColor ?? ann?.outlineColor ?? baseAccent
+            var effectiveFill = n.resolvedFillColor(for: theme)
+            if let op = ann?.opacity {
+                effectiveFill = effectiveFill.withAlpha(effectiveFill.a * op)
+            }
+
             instances.append(NodeInstanceGPU(
                 rect: SIMD4(Float(r.x), Float(r.y), Float(r.width), Float(r.height)),
-                fillColor: simd4(n.resolvedFillColor(for: theme)),
-                accentColor: simd4(n.resolvedAccentColor(for: theme)),
+                fillColor: simd4(effectiveFill),
+                accentColor: simd4(effectiveAccent),
                 shapeId: n.shape.shaderShapeID,
                 flags: flags,
                 pulse: pulse,
@@ -373,6 +393,7 @@ public final class MetalCanvasRenderer: NSObject, MTKViewDelegate {
         nodes: [CanvasNode],
         uniforms: inout FrameUniforms,
         theme: ThemeMode,
+        palette: BlueprintPalette,
         backingScale: CGFloat
     ) {
         // Fade text gracefully only at extreme micro-zoom (< 14%)
@@ -384,25 +405,64 @@ public final class MetalCanvasRenderer: NSObject, MTKViewDelegate {
 
         for n in nodes {
             let r = visualRect(for: n)
-            if let cached = textCache.textureForNode(n, theme: theme, backingScale: backingScale) {
+            let nodeOp = overlay.nodeAnnotations[n.id]?.opacity ?? 1.0
+            if let cached = textCache.textureForNode(n, theme: theme, palette: palette, backingScale: backingScale) {
                 var q = TextQuadUniformGPU(
                     worldRect: SIMD4(Float(r.x), Float(r.y), Float(r.width), Float(r.height)),
-                    opacity: textAlpha
+                    opacity: textAlpha * nodeOp
                 )
                 enc.setVertexBytes(&q, length: MemoryLayout<TextQuadUniformGPU>.stride, index: 1)
                 enc.setFragmentTexture(cached.texture, index: 0)
                 enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
-            } else if let cap = textCache.textureForStateCaption(n, theme: theme, backingScale: backingScale) {
+            } else if let cap = textCache.textureForStateCaption(n, theme: theme, palette: palette, backingScale: backingScale) {
                 let capX = r.midX - cap.worldWidth * 0.5
                 let capY = r.maxY + 6.0
                 var q = TextQuadUniformGPU(
                     worldRect: SIMD4(Float(capX), Float(capY), Float(cap.worldWidth), Float(cap.worldHeight)),
-                    opacity: textAlpha
+                    opacity: textAlpha * nodeOp
                 )
                 enc.setVertexBytes(&q, length: MemoryLayout<TextQuadUniformGPU>.stride, index: 1)
                 enc.setFragmentTexture(cap.texture, index: 0)
                 enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
             }
+        }
+    }
+
+    private func drawNodeAnnotationBadgesPass(
+        enc: MTLRenderCommandEncoder,
+        nodes: [CanvasNode],
+        uniforms: inout FrameUniforms,
+        theme: ThemeMode,
+        palette: BlueprintPalette,
+        backingScale: CGFloat
+    ) {
+        guard camera.zoom > 0.20, !overlay.nodeAnnotations.isEmpty else { return }
+        enc.setRenderPipelineState(textPipeline)
+        enc.setVertexBytes(&uniforms, length: MemoryLayout<FrameUniforms>.stride, index: 0)
+
+        for n in nodes {
+            guard let ann = overlay.nodeAnnotations[n.id],
+                  let text = ann.badgeText, !text.isEmpty
+            else { continue }
+            let badgeCol = ann.badgeColor ?? ann.warningColor ?? ann.outlineColor ?? palette.selectionAccent
+            guard let cached = textCache.textureForAnnotationBadge(
+                elementId: n.id,
+                text: text,
+                accent: badgeCol,
+                theme: theme,
+                palette: palette,
+                backingScale: backingScale
+            ) else { continue }
+            let r = visualRect(for: n)
+            let bx = r.maxX - cached.worldWidth + 6.0
+            let by = r.minY - cached.worldHeight * 0.55
+            var q = TextQuadUniformGPU(
+                worldRect: SIMD4(Float(bx), Float(by), Float(cached.worldWidth), Float(cached.worldHeight)),
+                opacity: 1.0
+            )
+            enc.setVertexBytes(&q, length: MemoryLayout<TextQuadUniformGPU>.stride, index: 1)
+            enc.setFragmentTexture(cached.texture, index: 0)
+            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
         }
     }
 
@@ -444,19 +504,28 @@ public final class MetalCanvasRenderer: NSObject, MTKViewDelegate {
             let isSelected = overlay.selectedEdgeIds.contains(edge.id)
             let isHovered = overlay.hoveredEdgeId == edge.id
             let isHighlighted = overlay.highlightedEdgeIds.contains(edge.id)
-            let baseColor = isSelected ? palette.selectionAccent : edge.resolvedColor(for: theme)
+            let edgeAnn = overlay.edgeAnnotations[edge.id]
+            let defaultEdgeCol = edge.customHex.flatMap({ $0.isEmpty ? nil : RGBAColor(hex: $0) })
+                ?? edge.color.map({ palette.accent(for: $0, fallbackTheme: theme) })
+                ?? palette.edgeDefault
+            var baseColor = isSelected ? palette.selectionAccent : (edgeAnn?.warningColor ?? edgeAnn?.outlineColor ?? defaultEdgeCol)
+            if let op = edgeAnn?.opacity { baseColor = baseColor.withAlpha(baseColor.a * op) }
             let color4 = simd4(baseColor)
 
             var styleFlags: UInt32 = 0
-            switch edge.lineStyle {
-            case .solid: styleFlags |= 0
-            case .dashed: styleFlags |= 1
-            case .dotted: styleFlags |= 2
+            if edgeAnn?.dashed == true {
+                styleFlags |= 1
+            } else {
+                switch edge.lineStyle {
+                case .solid: styleFlags |= 0
+                case .dashed: styleFlags |= 1
+                case .dotted: styleFlags |= 2
+                }
             }
             if edge.animated { styleFlags |= 4 }
-            if isSelected || isHovered || isHighlighted { styleFlags |= 8 }
+            if isSelected || isHovered || isHighlighted || edgeAnn?.warningColor != nil { styleFlags |= 8 }
 
-            let width = Float(edge.strokeWidth + (isSelected ? 1.1 : (isHovered ? 0.6 : 0.0)))
+            let width = Float(edge.strokeWidth + (edgeAnn?.warningColor != nil ? 1.2 : (isSelected ? 1.1 : (isHovered ? 0.6 : 0.0))))
             var arcAccum: Float = 0
 
             for i in 0..<(routed.points.count - 1) {
@@ -535,6 +604,7 @@ public final class MetalCanvasRenderer: NSObject, MTKViewDelegate {
         labels: [DeferredEdgeLabel],
         uniforms: inout FrameUniforms,
         theme: ThemeMode,
+        palette: BlueprintPalette,
         backingScale: CGFloat
     ) {
         guard camera.zoom > 0.22 && !labels.isEmpty else { return }
@@ -547,6 +617,7 @@ public final class MetalCanvasRenderer: NSObject, MTKViewDelegate {
                     label: lbl,
                     accent: item.color,
                     theme: theme,
+                    palette: palette,
                     backingScale: backingScale
                   )
             else { continue }
@@ -586,38 +657,40 @@ public final class MetalCanvasRenderer: NSObject, MTKViewDelegate {
             }
         }
 
-        // 2. Port handles on hovered or single-selected node (for drag-to-connect!)
-        let portCandidates = Set([overlay.hoveredNodeId].compactMap { $0 }).union(overlay.selectedNodeIds.count == 1 ? overlay.selectedNodeIds : [])
-        for nid in portCandidates {
-            guard let node = engine.node(id: nid) else { continue }
-            let portR = 4.6 * invZoom
-            for side in [PortSide.top, .right, .bottom, .left] {
-                let pt = node.portPoint(for: side)
-                let isHot = overlay.hoveredPort?.nodeId == nid && overlay.hoveredPort?.side == side
-                let r = isHot ? portR * 1.4 : portR
-                let outerCol = simd4(palette.selectionAccent)
-                let innerCol = simd4(palette.canvasBackground)
-                appendDiamond(&verts, center: pt, radius: r, color: outerCol)
-                if !isHot {
-                    appendDiamond(&verts, center: pt, radius: r * 0.52, color: innerCol)
+        // 2. Port handles on hovered or single-selected node (edit mode only)
+        if showEditHandles {
+            let portCandidates = Set([overlay.hoveredNodeId].compactMap { $0 }).union(overlay.selectedNodeIds.count == 1 ? overlay.selectedNodeIds : [])
+            for nid in portCandidates {
+                guard let node = engine.node(id: nid) else { continue }
+                let portR = 4.6 * invZoom
+                for side in [PortSide.top, .right, .bottom, .left] {
+                    let pt = node.portPoint(for: side)
+                    let isHot = overlay.hoveredPort?.nodeId == nid && overlay.hoveredPort?.side == side
+                    let r = isHot ? portR * 1.4 : portR
+                    let outerCol = simd4(palette.selectionAccent)
+                    let innerCol = simd4(palette.canvasBackground)
+                    appendDiamond(&verts, center: pt, radius: r, color: outerCol)
+                    if !isHot {
+                        appendDiamond(&verts, center: pt, radius: r * 0.52, color: innerCol)
+                    }
                 }
             }
-        }
 
-        // 3. Resize handles on single-selected node
-        if overlay.selectedNodeIds.count == 1, let sid = overlay.selectedNodeIds.first, let node = engine.node(id: sid), !node.locked {
-            let hs = 4.2 * invZoom
-            let corners = [
-                Point2D(x: node.x, y: node.y),
-                Point2D(x: node.x + node.width, y: node.y),
-                Point2D(x: node.x, y: node.y + node.height),
-                Point2D(x: node.x + node.width, y: node.y + node.height)
-            ]
-            let handleFill = simd4(palette.surface)
-            let handleBorder = simd4(palette.selectionAccent)
-            for c in corners {
-                appendRect(&verts, rect: Rect2D(x: c.x - hs, y: c.y - hs, width: hs * 2, height: hs * 2), color: handleBorder)
-                appendRect(&verts, rect: Rect2D(x: c.x - hs * 0.62, y: c.y - hs * 0.62, width: hs * 1.24, height: hs * 1.24), color: handleFill)
+            // 3. Resize handles on single-selected node (edit mode only)
+            if overlay.selectedNodeIds.count == 1, let sid = overlay.selectedNodeIds.first, let node = engine.node(id: sid), !node.locked {
+                let hs = 4.2 * invZoom
+                let corners = [
+                    Point2D(x: node.x, y: node.y),
+                    Point2D(x: node.x + node.width, y: node.y),
+                    Point2D(x: node.x, y: node.y + node.height),
+                    Point2D(x: node.x + node.width, y: node.y + node.height)
+                ]
+                let handleFill = simd4(palette.surface)
+                let handleBorder = simd4(palette.selectionAccent)
+                for c in corners {
+                    appendRect(&verts, rect: Rect2D(x: c.x - hs, y: c.y - hs, width: hs * 2, height: hs * 2), color: handleBorder)
+                    appendRect(&verts, rect: Rect2D(x: c.x - hs * 0.62, y: c.y - hs * 0.62, width: hs * 1.24, height: hs * 1.24), color: handleFill)
+                }
             }
         }
 

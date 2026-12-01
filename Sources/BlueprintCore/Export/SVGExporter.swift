@@ -1,8 +1,16 @@
 import Foundation
 
 public enum SVGExporter {
-    public static func export(_ document: CanvasDocument, padding: Double = 68, includeGrid: Bool = true) -> String {
-        let palette = BlueprintPalette.palette(for: document.theme)
+    public static func export(
+        _ document: CanvasDocument,
+        padding: Double = 68,
+        includeGrid: Bool = true,
+        palette customPalette: BlueprintPalette? = nil,
+        grid customGrid: GridConfig? = nil,
+        nodeAnnotations: [String: ElementAnnotation] = [:],
+        edgeAnnotations: [String: ElementAnnotation] = [:]
+    ) -> String {
+        let palette = customPalette ?? BlueprintPalette.palette(for: document.theme)
         let routed = EdgeRouter.routeAll(nodes: document.nodes, edges: document.edges)
         let bbox = expandedBoundingBox(document: document, routed: routed)
 
@@ -19,7 +27,7 @@ public enum SVGExporter {
             clipDefs += "\n    <clipPath id=\"clip-\(safeAttrId(node.id))\"><rect x=\"\(fmt(node.x + 2))\" y=\"\(fmt(node.y + 2))\" width=\"\(fmt(max(4, node.width - 4)))\" height=\"\(fmt(max(4, node.height - 4)))\" rx=\"3\"/></clipPath>"
         }
 
-        let gridCfg = ThemeRegistry.shared.config.grid
+        let gridCfg = customGrid ?? ThemeRegistry.shared.config.grid
         let drawGrid = includeGrid && gridCfg.isVisible
         let gOp = Float(gridCfg.opacity)
         let dotR = 0.85 * gridCfg.weight
@@ -63,7 +71,7 @@ public enum SVGExporter {
         // Pass 1: Containers
         svg += "\n  <g id=\"containers\">"
         for node in containers {
-            svg += renderNodeSVG(node, theme: document.theme, palette: palette)
+            svg += renderNodeSVG(node, theme: document.theme, palette: palette, annotation: nodeAnnotations[node.id])
         }
         svg += "\n  </g>"
 
@@ -71,22 +79,27 @@ public enum SVGExporter {
         svg += "\n  <g id=\"edges\">"
         for edge in document.edges {
             guard let r = routed[edge.id] else { continue }
-            svg += renderEdgePathSVG(edge, routed: r, theme: document.theme)
+            svg += renderEdgePathSVG(edge, routed: r, theme: document.theme, annotation: edgeAnnotations[edge.id])
         }
         svg += "\n  </g>"
 
         // Pass 3: Leaf nodes
         svg += "\n  <g id=\"nodes\">"
         for node in leaves {
-            svg += renderNodeSVG(node, theme: document.theme, palette: palette)
+            svg += renderNodeSVG(node, theme: document.theme, palette: palette, annotation: nodeAnnotations[node.id])
         }
         svg += "\n  </g>"
 
-        // Pass 4: Edge labels rendered above leaf nodes so labels are never occluded
+        // Pass 4: Edge labels & node annotation badges rendered above leaf nodes
         svg += "\n  <g id=\"edge-labels\">"
         for edge in document.edges {
             guard let r = routed[edge.id] else { continue }
-            svg += renderEdgeLabelSVG(edge, routed: r, theme: document.theme, palette: palette)
+            svg += renderEdgeLabelSVG(edge, routed: r, theme: document.theme, palette: palette, annotation: edgeAnnotations[edge.id])
+        }
+        for node in containers + leaves {
+            if let ann = nodeAnnotations[node.id], let text = ann.badgeText, !text.isEmpty {
+                svg += renderAnnotationBadgeSVG(node: node, text: text, annotation: ann, palette: palette)
+            }
         }
         svg += "\n  </g>"
 
@@ -110,17 +123,21 @@ public enum SVGExporter {
         return box
     }
 
-    private static func renderNodeSVG(_ node: CanvasNode, theme: ThemeMode, palette: BlueprintPalette) -> String {
-        let accent = node.resolvedAccentColor(for: theme)
+    private static func renderNodeSVG(_ node: CanvasNode, theme: ThemeMode, palette: BlueprintPalette, annotation: ElementAnnotation? = nil) -> String {
+        let baseAccent = node.customHex.flatMap({ $0.isEmpty ? nil : RGBAColor(hex: $0) }) ?? palette.accent(for: node.color, fallbackTheme: theme)
+        let accent = annotation?.warningColor ?? annotation?.outlineColor ?? baseAccent
         let fill = node.resolvedFillColor(for: theme)
         let x = node.x, y = node.y, w = node.width, h = node.height
-        var out = "\n    <g data-id=\"\(esc(node.id))\">"
+        let opAttr = (annotation != nil && annotation!.opacity < 0.99) ? " opacity=\"\(String(format: "%.2f", annotation!.opacity))\"" : ""
+        let extraDash = (annotation?.dashed == true) ? " stroke-dasharray=\"6 4\"" : ""
+        let strokeW: Double = annotation?.warningColor != nil ? 2.4 : 1.4
+        var out = "\n    <g data-id=\"\(esc(node.id))\"\(opAttr)>"
 
         switch node.shape {
         case .container:
             out += """
             
-                  <rect x="\(fmt(x))" y="\(fmt(y))" width="\(fmt(w))" height="\(fmt(h))" rx="4" fill="\(fill.cssRGBA)" stroke="\(accent.withAlpha(0.55).cssRGBA)" stroke-width="1.25" stroke-dasharray="6 4"/>
+                  <rect x="\(fmt(x))" y="\(fmt(y))" width="\(fmt(w))" height="\(fmt(h))" rx="4" fill="\(fill.cssRGBA)" stroke="\(accent.withAlpha(0.55).cssRGBA)" stroke-width="\(fmt(strokeW))" stroke-dasharray="6 4"/>
                   <rect x="\(fmt(x))" y="\(fmt(y))" width="\(fmt(w))" height="32" rx="4" fill="\(accent.withAlpha(0.14).cssRGBA)"/>
                   <line x1="\(fmt(x))" y1="\(fmt(y + 32))" x2="\(fmt(x + w))" y2="\(fmt(y + 32))" stroke="\(accent.withAlpha(0.35).cssRGBA)" stroke-width="1"/>
                   <text x="\(fmt(x + 12))" y="\(fmt(y + 20))" fill="\(accent.hexString)" font-family="SF Mono, Menlo, monospace" font-size="11.5" font-weight="600">\(esc(truncate(node.title.uppercased(), maxWidth: w - 90, charWidth: 7.2)))</text>
@@ -133,7 +150,7 @@ public enum SVGExporter {
 
         case .blueprint, .rounded, .note:
             let rx: Double = node.shape == .rounded ? 8 : 3
-            out += "\n      <rect x=\"\(fmt(x))\" y=\"\(fmt(y))\" width=\"\(fmt(w))\" height=\"\(fmt(h))\" rx=\"\(fmt(rx))\" fill=\"\(fill.cssRGBA)\" stroke=\"\(accent.withAlpha(0.75).cssRGBA)\" stroke-width=\"1.4\"/>"
+            out += "\n      <rect x=\"\(fmt(x))\" y=\"\(fmt(y))\" width=\"\(fmt(w))\" height=\"\(fmt(h))\" rx=\"\(fmt(rx))\" fill=\"\(fill.cssRGBA)\" stroke=\"\(accent.withAlpha(annotation?.warningColor != nil ? 1.0 : 0.75).cssRGBA)\" stroke-width=\"\(fmt(strokeW))\"\(extraDash)/>"
             if node.shape == .blueprint {
                 out += "\n      <rect x=\"\(fmt(x))\" y=\"\(fmt(y))\" width=\"3.5\" height=\"\(fmt(h))\" rx=\"1.5\" fill=\"\(accent.hexString)\"/>"
             }
@@ -236,22 +253,27 @@ public enum SVGExporter {
         return out
     }
 
-    private static func renderEdgePathSVG(_ edge: CanvasEdge, routed: RoutedEdge, theme: ThemeMode) -> String {
+    private static func renderEdgePathSVG(_ edge: CanvasEdge, routed: RoutedEdge, theme: ThemeMode, annotation: ElementAnnotation? = nil) -> String {
         guard routed.points.count >= 2 else { return "" }
-        let color = edge.resolvedColor(for: theme)
+        let color = annotation?.warningColor ?? annotation?.outlineColor ?? edge.resolvedColor(for: theme)
         var d = "M \(fmt(routed.points[0].x)) \(fmt(routed.points[0].y))"
         for pt in routed.points.dropFirst() {
             d += " L \(fmt(pt.x)) \(fmt(pt.y))"
         }
         let dashAttr: String
-        switch edge.lineStyle {
-        case .solid: dashAttr = ""
-        case .dashed: dashAttr = " stroke-dasharray=\"7 5\""
-        case .dotted: dashAttr = " stroke-dasharray=\"2 4\""
+        if annotation?.dashed == true {
+            dashAttr = " stroke-dasharray=\"7 5\""
+        } else {
+            switch edge.lineStyle {
+            case .solid: dashAttr = ""
+            case .dashed: dashAttr = " stroke-dasharray=\"7 5\""
+            case .dotted: dashAttr = " stroke-dasharray=\"2 4\""
+            }
         }
+        let width = edge.strokeWidth + (annotation?.warningColor != nil ? 1.0 : 0.0)
 
         var out = "\n    <g data-edge-id=\"\(esc(edge.id))\">"
-        out += "\n      <path d=\"\(d)\" fill=\"none\" stroke=\"\(color.hexString)\" stroke-width=\"\(fmt(edge.strokeWidth))\" stroke-linecap=\"round\" stroke-linejoin=\"round\"\(dashAttr)/>"
+        out += "\n      <path d=\"\(d)\" fill=\"none\" stroke=\"\(color.hexString)\" stroke-width=\"\(fmt(width))\" stroke-linecap=\"round\" stroke-linejoin=\"round\"\(dashAttr)/>"
 
         if edge.toArrow != .none, let tip = routed.points.last {
             out += renderArrowSVG(tip: tip, dir: routed.endTangent, style: edge.toArrow, color: color.hexString)
@@ -264,9 +286,9 @@ public enum SVGExporter {
         return out
     }
 
-    private static func renderEdgeLabelSVG(_ edge: CanvasEdge, routed: RoutedEdge, theme: ThemeMode, palette: BlueprintPalette) -> String {
+    private static func renderEdgeLabelSVG(_ edge: CanvasEdge, routed: RoutedEdge, theme: ThemeMode, palette: BlueprintPalette, annotation: ElementAnnotation? = nil) -> String {
         guard let label = edge.label, !label.isEmpty else { return "" }
-        let color = edge.resolvedColor(for: theme)
+        let color = annotation?.warningColor ?? annotation?.outlineColor ?? edge.resolvedColor(for: theme)
         let lx = routed.labelPosition.x
         let ly = routed.labelPosition.y
         let badgeW = max(38.0, min(260.0, Double(label.count) * 6.5 + 16.0))
@@ -276,6 +298,21 @@ public enum SVGExporter {
             <g data-edge-label="\(esc(edge.id))">
               <rect x="\(fmt(lx - badgeW * 0.5))" y="\(fmt(ly - badgeH * 0.5))" width="\(fmt(badgeW))" height="\(fmt(badgeH))" rx="4" fill="\(palette.surface.hexString)" stroke="\(color.withAlpha(0.65).cssRGBA)" stroke-width="1"/>
               <text x="\(fmt(lx))" y="\(fmt(ly + 3.5))" text-anchor="middle" fill="\(palette.textPrimary.hexString)" font-family="SF Mono, Menlo, monospace" font-size="10">\(esc(label))</text>
+            </g>
+        """
+    }
+
+    private static func renderAnnotationBadgeSVG(node: CanvasNode, text: String, annotation: ElementAnnotation, palette: BlueprintPalette) -> String {
+        let color = annotation.badgeColor ?? annotation.warningColor ?? annotation.outlineColor ?? palette.selectionAccent
+        let badgeW = max(32.0, min(180.0, Double(text.count) * 5.8 + 14.0))
+        let badgeH = 18.0
+        let bx = node.x + node.width - badgeW + 6.0
+        let by = node.y - badgeH * 0.55
+        return """
+        
+            <g data-annotation-badge="\(esc(node.id))">
+              <rect x="\(fmt(bx))" y="\(fmt(by))" width="\(fmt(badgeW))" height="\(fmt(badgeH))" rx="4" fill="\(palette.surface.hexString)" stroke="\(color.hexString)" stroke-width="1.1"/>
+              <text x="\(fmt(bx + badgeW * 0.5))" y="\(fmt(by + 12.2))" text-anchor="middle" fill="\(color.hexString)" font-family="SF Mono, Menlo, monospace" font-size="8.8" font-weight="700">\(esc(text))</text>
             </g>
         """
     }

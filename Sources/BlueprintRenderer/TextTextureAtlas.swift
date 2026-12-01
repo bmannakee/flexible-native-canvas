@@ -36,7 +36,82 @@ public final class TextTextureCache: @unchecked Sendable {
         edgeLabelCache.removeAll()
     }
 
-    public func textureForStateCaption(_ node: CanvasNode, theme: ThemeMode, backingScale: CGFloat) -> CachedTexture? {
+    public func textureForAnnotationBadge(
+        elementId: String,
+        text: String,
+        accent: RGBAColor,
+        theme: ThemeMode,
+        palette: BlueprintPalette? = nil,
+        backingScale: CGFloat
+    ) -> CachedTexture? {
+        guard !text.isEmpty else { return nil }
+        let scale = max(2.0, min(3.0, backingScale))
+        let cacheKey = "annbadge:\(elementId)"
+        let pal = palette ?? BlueprintPalette.palette(for: theme)
+
+        var hasher = Hasher()
+        hasher.combine(text)
+        hasher.combine(accent)
+        hasher.combine(theme)
+        hasher.combine(pal.surface)
+        hasher.combine(ThemeRegistry.shared.revision)
+        hasher.combine(Int(round(scale * 10)))
+        let keyHash = hasher.finalize()
+
+        if let existing = edgeLabelCache[cacheKey], existing.hash == keyHash {
+            let updated = CachedTexture(
+                texture: existing.entry.texture,
+                worldWidth: existing.entry.worldWidth,
+                worldHeight: existing.entry.worldHeight,
+                lastUsedFrame: frameCounter
+            )
+            edgeLabelCache[cacheKey] = (keyHash, updated)
+            return updated
+        }
+
+        let w = max(32.0, min(180.0, Double(text.count) * 5.8 + 14.0))
+        let h = 18.0
+        let pxW = max(1, Int(ceil(w * Double(scale))))
+        let pxH = max(1, Int(ceil(h * Double(scale))))
+        let bytesPerRow = pxW * 4
+        var pixels = [UInt8](repeating: 0, count: bytesPerRow * pxH)
+        let cs = CGColorSpaceCreateDeviceRGB()
+
+        guard let ctx = CGContext(
+            data: &pixels,
+            width: pxW,
+            height: pxH,
+            bitsPerComponent: 8,
+            bytesPerRow: bytesPerRow,
+            space: cs,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+
+        ctx.translateBy(x: 0, y: CGFloat(pxH))
+        ctx.scaleBy(x: scale, y: -scale)
+
+        let pill = CGRect(x: 1, y: 1, width: w - 2, height: h - 2)
+        let path = CGPath(roundedRect: pill, cornerWidth: 4, cornerHeight: 4, transform: nil)
+        let bg = theme == .blueprintDark
+            ? RGBAColor(r: pal.surface.r * 0.7 + accent.r * 0.25, g: pal.surface.g * 0.7 + accent.g * 0.25, b: pal.surface.b * 0.7 + accent.b * 0.25, a: 0.96)
+            : RGBAColor(r: pal.surface.r * 0.85 + accent.r * 0.15, g: pal.surface.g * 0.85 + accent.g * 0.15, b: pal.surface.b * 0.85 + accent.b * 0.15, a: 0.97)
+        ctx.setFillColor(cg(bg))
+        ctx.addPath(path)
+        ctx.fillPath()
+        ctx.setStrokeColor(cg(accent.withAlpha(0.9)))
+        ctx.setLineWidth(1.1)
+        ctx.addPath(path)
+        ctx.strokePath()
+
+        drawCenteredLine(ctx: ctx, text: text, cx: w * 0.5, cy: h * 0.5, maxWidth: w - 8, fontName: "Menlo-Bold", size: 8.8, color: accent)
+
+        guard let tex = makeTexture(pixels: pixels, width: pxW, height: pxH) else { return nil }
+        let entry = CachedTexture(texture: tex, worldWidth: w, worldHeight: h, lastUsedFrame: frameCounter)
+        edgeLabelCache[cacheKey] = (keyHash, entry)
+        return entry
+    }
+
+    public func textureForStateCaption(_ node: CanvasNode, theme: ThemeMode, palette: BlueprintPalette? = nil, backingScale: CGFloat) -> CachedTexture? {
         guard node.shape == .circle || node.shape == .doubleCircle else { return nil }
         let title = node.title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty else { return nil }
@@ -64,7 +139,7 @@ public final class TextTextureCache: @unchecked Sendable {
             return updated
         }
 
-        let palette = BlueprintPalette.palette(for: theme)
+        let palette = palette ?? BlueprintPalette.palette(for: theme)
         let accent = node.resolvedAccentColor(for: theme)
         let hasSub = (node.subtitle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
         let w = max(44.0, min(260.0, max(Double(title.count) * 6.5 + 18.0, hasSub ? Double(node.subtitle!.count) * 5.8 + 16.0 : 0)))
@@ -109,12 +184,13 @@ public final class TextTextureCache: @unchecked Sendable {
         return entry
     }
 
-    public func textureForNode(_ node: CanvasNode, theme: ThemeMode, backingScale: CGFloat) -> CachedTexture? {
+    public func textureForNode(_ node: CanvasNode, theme: ThemeMode, palette: BlueprintPalette? = nil, backingScale: CGFloat) -> CachedTexture? {
         if node.shape == .circle || node.shape == .doubleCircle {
             return nil
         }
 
         let scale = max(2.0, min(3.0, backingScale))
+        let resolvedPal = palette ?? BlueprintPalette.palette(for: theme)
         var hasher = Hasher()
         hasher.combine(node.title)
         hasher.combine(node.subtitle)
@@ -128,6 +204,8 @@ public final class TextTextureCache: @unchecked Sendable {
         hasher.combine(Int(round(node.width)))
         hasher.combine(Int(round(node.height)))
         hasher.combine(theme)
+        hasher.combine(resolvedPal.textPrimary)
+        hasher.combine(resolvedPal.surface)
         hasher.combine(ThemeRegistry.shared.revision)
         hasher.combine(Int(round(scale * 10)))
         let keyHash = hasher.finalize()
@@ -143,7 +221,7 @@ public final class TextTextureCache: @unchecked Sendable {
             return updated
         }
 
-        guard let tex = rasterizeNode(node, theme: theme, scale: scale) else { return nil }
+        guard let tex = rasterizeNode(node, theme: theme, palette: resolvedPal, scale: scale) else { return nil }
         let entry = CachedTexture(
             texture: tex,
             worldWidth: node.width,
@@ -159,14 +237,18 @@ public final class TextTextureCache: @unchecked Sendable {
         label: String,
         accent: RGBAColor,
         theme: ThemeMode,
+        palette: BlueprintPalette? = nil,
         backingScale: CGFloat
     ) -> CachedTexture? {
         guard !label.isEmpty else { return nil }
         let scale = max(2.0, min(3.0, backingScale))
+        let resolvedPal = palette ?? BlueprintPalette.palette(for: theme)
         var hasher = Hasher()
         hasher.combine(label)
         hasher.combine(accent)
         hasher.combine(theme)
+        hasher.combine(resolvedPal.surface)
+        hasher.combine(resolvedPal.textPrimary)
         hasher.combine(ThemeRegistry.shared.revision)
         hasher.combine(Int(round(scale * 10)))
         let keyHash = hasher.finalize()
@@ -182,7 +264,7 @@ public final class TextTextureCache: @unchecked Sendable {
             return updated
         }
 
-        guard let (tex, w, h) = rasterizeEdgeLabel(label: label, accent: accent, theme: theme, scale: scale) else {
+        guard let (tex, w, h) = rasterizeEdgeLabel(label: label, accent: accent, palette: resolvedPal, scale: scale) else {
             return nil
         }
         let entry = CachedTexture(texture: tex, worldWidth: w, worldHeight: h, lastUsedFrame: frameCounter)
@@ -198,7 +280,7 @@ public final class TextTextureCache: @unchecked Sendable {
 
     // MARK: - CoreText Rasterizers
 
-    private func rasterizeNode(_ node: CanvasNode, theme: ThemeMode, scale: CGFloat) -> MTLTexture? {
+    private func rasterizeNode(_ node: CanvasNode, theme: ThemeMode, palette: BlueprintPalette, scale: CGFloat) -> MTLTexture? {
         let w = max(24.0, min(1400.0, node.width))
         let h = max(24.0, min(1400.0, node.height))
         let pxW = max(1, Int(ceil(w * Double(scale))))
@@ -227,8 +309,7 @@ public final class TextTextureCache: @unchecked Sendable {
         ctx.translateBy(x: 0, y: CGFloat(pxH))
         ctx.scaleBy(x: scale, y: -scale)
 
-        let palette = BlueprintPalette.palette(for: theme)
-        let accent = node.resolvedAccentColor(for: theme)
+        let accent = node.customHex.flatMap({ $0.isEmpty ? nil : RGBAColor(hex: $0) }) ?? palette.accent(for: node.color, fallbackTheme: theme)
 
         switch node.shape {
         case .container:
@@ -392,10 +473,9 @@ public final class TextTextureCache: @unchecked Sendable {
     private func rasterizeEdgeLabel(
         label: String,
         accent: RGBAColor,
-        theme: ThemeMode,
+        palette: BlueprintPalette,
         scale: CGFloat
     ) -> (MTLTexture, Double, Double)? {
-        let palette = BlueprintPalette.palette(for: theme)
         let w = max(38.0, min(260.0, Double(label.count) * 6.4 + 18.0))
         let h = 22.0
         let pxW = max(1, Int(ceil(w * Double(scale))))

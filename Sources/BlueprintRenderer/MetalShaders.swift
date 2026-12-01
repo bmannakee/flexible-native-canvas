@@ -220,6 +220,8 @@ public enum MetalShaders {
         bool isSelected = (in.flags & 1u) != 0u;
         bool isHovered = (in.flags & 2u) != 0u;
         bool isHighlighted = (in.flags & 4u) != 0u;
+        bool isDashed = (in.flags & 16u) != 0u;
+        bool isFlagged = (in.flags & 32u) != 0u;
 
         float d = 0.0;
         if (in.shapeId == 2u) {
@@ -250,11 +252,16 @@ public enum MetalShaders {
             result = float4(shadowCol, shadowAlpha);
         }
 
-        // Selection or Agent Pulse outer halo
-        if (isSelected || isHighlighted || in.pulse > 0.01) {
-            float glowWidth = isSelected ? 6.0 / max(in.zoom, 0.35) : (10.0 * in.pulse + 4.0) / max(in.zoom, 0.35);
-            float halo = (1.0 - smoothstep(0.0, glowWidth, max(0.0, d))) * (isSelected ? 0.34 : max(0.28, in.pulse * 0.65));
-            float3 haloCol = (in.pulse > 0.05 || isHighlighted) ? float3(0.13, 0.83, 0.93) : in.accentColor.rgb;
+        // Selection, Warning Flag, or Agent Pulse outer halo
+        if (isSelected || isHighlighted || isFlagged || in.pulse > 0.01) {
+            float glowWidth = isFlagged
+                ? 7.5 / max(in.zoom, 0.35)
+                : (isSelected ? 6.0 / max(in.zoom, 0.35) : (10.0 * in.pulse + 4.0) / max(in.zoom, 0.35));
+            float haloStrength = isFlagged ? 0.48 : (isSelected ? 0.34 : max(0.28, in.pulse * 0.65));
+            float halo = (1.0 - smoothstep(0.0, glowWidth, max(0.0, d))) * haloStrength;
+            float3 haloCol = isFlagged
+                ? in.accentColor.rgb
+                : ((in.pulse > 0.05 || isHighlighted) ? float3(0.13, 0.83, 0.93) : in.accentColor.rgb);
             result.rgb = mix(result.rgb, haloCol, halo);
             result.a = max(result.a, halo);
         }
@@ -317,12 +324,12 @@ public enum MetalShaders {
         }
 
         // Crisp border stroke
-        float strokePx = isSelected ? 2.1 : (isHovered ? 1.75 : 1.3);
+        float strokePx = isFlagged ? 2.4 : (isSelected ? 2.1 : (isHovered ? 1.75 : 1.3));
         float strokeWorld = strokePx / max(in.zoom, 0.22);
         float borderMask = 1.0 - smoothstep(strokeWorld * 0.5 - aa * 0.6, strokeWorld * 0.5 + aa * 0.6, abs(d));
 
-        if (in.shapeId == 7u && !isSelected) {
-            // Architectural dashed perimeter for module containers
+        if ((in.shapeId == 7u && !isSelected) || isDashed) {
+            // Architectural dashed perimeter for module containers or removed/annotated elements
             float perim = (abs(p.x) > hs.x - 4.0) ? p.y : p.x;
             float dash = step(0.35, fract(perim / 14.0));
             borderMask *= dash;
@@ -330,7 +337,7 @@ public enum MetalShaders {
 
         if (borderMask > 0.001) {
             float4 borderCol = in.accentColor;
-            borderCol.a = isSelected ? 1.0 : (isHovered ? 0.95 : (in.shapeId == 7u ? 0.58 : 0.72));
+            borderCol.a = (isSelected || isFlagged) ? 1.0 : (isHovered ? 0.95 : (in.shapeId == 7u ? 0.58 : 0.72));
             if (in.pulse > 0.05) {
                 borderCol.rgb = mix(borderCol.rgb, float3(0.22, 0.88, 0.98), in.pulse);
                 borderCol.a = 1.0;

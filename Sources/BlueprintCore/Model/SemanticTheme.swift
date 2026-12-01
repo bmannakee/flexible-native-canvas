@@ -168,21 +168,60 @@ public enum SemanticColor: String, Codable, Sendable, CaseIterable {
     }
 }
 
-public struct BlueprintPalette: Sendable {
-    public let canvasBackground: RGBAColor
-    public let gridMinor: RGBAColor
-    public let gridMajor: RGBAColor
-    public let gridOrigin: RGBAColor
-    public let surface: RGBAColor
-    public let surfaceElevated: RGBAColor
-    public let borderSubtle: RGBAColor
-    public let textPrimary: RGBAColor
-    public let textSecondary: RGBAColor
-    public let textMuted: RGBAColor
-    public let edgeDefault: RGBAColor
-    public let selectionAccent: RGBAColor
-    public let agentPulse: RGBAColor
-    public let guideLine: RGBAColor
+public struct BlueprintPalette: Sendable, Equatable {
+    public var canvasBackground: RGBAColor
+    public var gridMinor: RGBAColor
+    public var gridMajor: RGBAColor
+    public var gridOrigin: RGBAColor
+    public var surface: RGBAColor
+    public var surfaceElevated: RGBAColor
+    public var borderSubtle: RGBAColor
+    public var textPrimary: RGBAColor
+    public var textSecondary: RGBAColor
+    public var textMuted: RGBAColor
+    public var edgeDefault: RGBAColor
+    public var selectionAccent: RGBAColor
+    public var agentPulse: RGBAColor
+    public var guideLine: RGBAColor
+    public var accents: [SemanticColor: RGBAColor]
+
+    public init(
+        canvasBackground: RGBAColor,
+        gridMinor: RGBAColor,
+        gridMajor: RGBAColor,
+        gridOrigin: RGBAColor,
+        surface: RGBAColor,
+        surfaceElevated: RGBAColor,
+        borderSubtle: RGBAColor,
+        textPrimary: RGBAColor,
+        textSecondary: RGBAColor,
+        textMuted: RGBAColor,
+        edgeDefault: RGBAColor,
+        selectionAccent: RGBAColor,
+        agentPulse: RGBAColor,
+        guideLine: RGBAColor,
+        accents: [SemanticColor: RGBAColor] = [:]
+    ) {
+        self.canvasBackground = canvasBackground
+        self.gridMinor = gridMinor
+        self.gridMajor = gridMajor
+        self.gridOrigin = gridOrigin
+        self.surface = surface
+        self.surfaceElevated = surfaceElevated
+        self.borderSubtle = borderSubtle
+        self.textPrimary = textPrimary
+        self.textSecondary = textSecondary
+        self.textMuted = textMuted
+        self.edgeDefault = edgeDefault
+        self.selectionAccent = selectionAccent
+        self.agentPulse = agentPulse
+        self.guideLine = guideLine
+        self.accents = accents
+    }
+
+    public func accent(for color: SemanticColor, fallbackTheme: ThemeMode) -> RGBAColor {
+        accents[color] ?? color.accent(for: fallbackTheme)
+    }
 
     public static func palette(for theme: ThemeMode) -> BlueprintPalette {
         let cfg = ThemeRegistry.shared.config
