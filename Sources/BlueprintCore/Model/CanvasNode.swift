@@ -243,7 +243,7 @@ public struct CodeReference: Codable, Sendable, Equatable, Hashable {
     }
 }
 
-public struct CanvasNode: Codable, Sendable, Equatable, Identifiable {
+public struct CanvasNode: Codable, Sendable, Equatable, Hashable, Identifiable {
     public var id: String
     public var kind: NodeKind
     public var shape: NodeShape

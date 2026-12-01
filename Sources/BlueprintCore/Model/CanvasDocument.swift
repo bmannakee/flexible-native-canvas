@@ -1,6 +1,6 @@
 import Foundation
 
-public struct ViewportState: Codable, Sendable, Equatable {
+public struct ViewportState: Codable, Sendable, Equatable, Hashable {
     /// World coordinate currently centered in the viewport.
     public var centerX: Double
     public var centerY: Double
@@ -16,7 +16,7 @@ public struct ViewportState: Codable, Sendable, Equatable {
     public static let `default` = ViewportState(centerX: 0, centerY: 0, zoom: 1.0)
 }
 
-public struct CanvasDocument: Codable, Sendable, Equatable {
+public struct CanvasDocument: Codable, Sendable, Equatable, Hashable {
     public var version: Int
     public var title: String
     public var theme: ThemeMode

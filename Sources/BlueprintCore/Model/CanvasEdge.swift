@@ -38,7 +38,7 @@ public enum ArrowHead: String, Codable, Sendable, CaseIterable {
     case circle
 }
 
-public struct CanvasEdge: Codable, Sendable, Equatable, Identifiable {
+public struct CanvasEdge: Codable, Sendable, Equatable, Hashable, Identifiable {
     public var id: String
     public var fromNode: String
     public var toNode: String
